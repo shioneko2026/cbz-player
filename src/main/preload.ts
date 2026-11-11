@@ -115,7 +115,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Explorer launch dispatch (main → viewer). Fired after the debounce in main
   // batches a cold-start or second-instance argv into one logical user action.
-  onExplorerOpen: (callback: (payload: { files: any[]; mode: 'replace' | 'append'; sortDestination: string | null }) => void) => {
+  onExplorerOpen: (callback: (payload: { files: any[]; mode: 'replace' | 'append'; sortDestination: string | null; startPath?: string | null }) => void) => {
     ipcRenderer.on('explorer:open', (_event, payload) => callback(payload));
   },
   onExplorerCompare: (callback: (payload: { left: any; right: any }) => void) => {

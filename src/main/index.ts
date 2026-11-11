@@ -155,7 +155,8 @@ if (!singleInstanceGotLock) {
 // 400ms tested empirically: short enough to feel responsive on single-file
 // double-click, long enough to catch the spread-out second-instance arrivals
 // on 10+ multi-selects.
-type PendingArg = { path: string; isCompare: boolean; isAppend: boolean; isFolder: boolean; isRepack: boolean };
+// startAt: set only by --open-at — the clicked file the folder load should land on.
+type PendingArg = { path: string; isCompare: boolean; isAppend: boolean; isFolder: boolean; isRepack: boolean; startAt?: string };
 let pendingArgs: PendingArg[] = [];
 let pendingFlushTimer: NodeJS.Timeout | null = null;
 const PENDING_FLUSH_DEBOUNCE_MS = 400;
@@ -188,6 +189,9 @@ function parseExplorerArgv(argv: string[]): PendingArg[] {
   // "--folder-of" backs the .cbz-FILE verb "Open this folder in CBZ Player":
   // %1 is the clicked file, and we open its CONTAINING folder.
   const isFolderOf = argv.includes('--folder-of');
+  // "--open-at" backs "Open this file in CBZ Player": same folder load as
+  // --folder-of, but the viewer starts on the clicked file, not the first one.
+  const isOpenAt = argv.includes('--open-at');
   const myExePathLower = process.execPath.toLowerCase();
   const paths: PendingArg[] = [];
   for (const token of argv) {
@@ -196,14 +200,14 @@ function parseExplorerArgv(argv: string[]): PendingArg[] {
     // odd shells that pass it twice) and the dev-mode "." sentinel.
     if (token.toLowerCase() === myExePathLower) continue;
     if (token === '.') continue;
-    if (isFolderOf) {
+    if (isFolderOf || isOpenAt) {
       // %1 is the clicked file; resolve its parent dir and queue it as a folder
       // load (isFolder:true) so it reuses the normal folder-open pipeline below.
       try {
         if (fs.existsSync(token)) {
           const parent = path.dirname(token);
           if (fs.statSync(parent).isDirectory()) {
-            paths.push({ path: parent, isCompare, isAppend, isFolder: true, isRepack });
+            paths.push({ path: parent, isCompare, isAppend, isFolder: true, isRepack, ...(isOpenAt ? { startAt: token } : {}) });
           }
         }
       } catch {}
@@ -299,8 +303,11 @@ function flushExplorerArgs() {
       for (const f of found) collected.push(f);
     }
     lastFlushTime = Date.now();
+    // "Open this file" verb: the renderer starts the playlist at this file.
+    // If several were multi-selected, the first one clicked wins.
+    const startPath = batch.find(a => a.startAt)?.startAt ?? null;
     if (collected.length > 0) {
-      vw.webContents.send('explorer:open', { files: collected, mode: 'replace', sortDestination: sortDest });
+      vw.webContents.send('explorer:open', { files: collected, mode: 'replace', sortDestination: sortDest, startPath });
     }
     return;
   }

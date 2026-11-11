@@ -51,7 +51,7 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\openfolder"
 
   ; Desired context-menu order (top→bottom): Compare, Repack, Add to Playlist,
-  ; Open this folder.
+  ; Open this folder, Open this file.
   ;
   ; HOW THE ORDER IS FORCED — read before "cleaning this up" (session 14):
   ; Session 13 assumed Windows sorts static verbs alphabetically by SUBKEY NAME
@@ -147,6 +147,15 @@
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\04openfolder" "" "4 Open this folder in CBZ Player"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\04openfolder" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\04openfolder\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --folder-of "%1"'
+
+  ; ── Verb 6: "Open this file in CBZ Player" on .cbz FILES ─────────────────
+  ; Same as Verb 5 (loads the WHOLE containing folder as a fresh playlist) but
+  ; starts on the clicked file instead of the first one — e.g. right-click file
+  ; 200 of 5000 → playlist holds all 5000, viewer opens at 200. --open-at tells
+  ; the app to resolve the parent folder AND remember which file to land on.
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\05openfile" "" "5 Open this file in CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\05openfile" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\05openfile\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --open-at "%1"'
 !macroend
 
 !macro customUnInstall
@@ -157,6 +166,7 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\02repack"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\03addtoplaylist"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\04openfolder"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\05openfile"
   ; Belt-and-suspenders: also remove the pre-session-13 un-prefixed subkeys.
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\compare"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.cbz\shell\addtoplaylist"

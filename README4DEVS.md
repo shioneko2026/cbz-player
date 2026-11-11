@@ -93,7 +93,7 @@ node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --ignoreDeprecati
 
 **Auto-load a folder on launch:** set the `CBZ_PLAYER_FOLDER` environment variable before starting (the legacy name `CBZ_SORTER_FOLDER` is also read for backward compatibility). The main process scans that folder and pushes the file list to the renderer once both windows finish loading. `[000-Run CBZ Player Here].bat` uses this pattern.
 
-**Explorer launch (Phase 11):** the installed app uses `app.requestSingleInstanceLock()` + `second-instance` event handling to batch per-file invocations Windows fires on multi-select. `parseExplorerArgv` extracts `.cbz`/`.zip`/`.rar`/`.7z` paths plus CLI flags (`--compare`, `--append`, `--folder`, `--repack`); `flushExplorerArgs` waits 400 ms (+ 2.5 s stragger window) and `did-finish-load` before dispatching the resolved action via `explorer:open` / `explorer:compare` / `explorer:repack` IPC to the renderer. See vault `Architecture.md` "Explorer Launch Architecture" for the full flow.
+**Explorer launch (Phase 11):** the installed app uses `app.requestSingleInstanceLock()` + `second-instance` event handling to batch per-file invocations Windows fires on multi-select. `parseExplorerArgv` extracts `.cbz`/`.zip`/`.rar`/`.7z` paths plus CLI flags (`--compare`, `--append`, `--folder`, `--folder-of`, `--open-at`, `--repack`; `--open-at` loads the clicked file's folder and sends `startPath` so the viewer starts on that file); `flushExplorerArgs` waits 400 ms (+ 2.5 s stragger window) and `did-finish-load` before dispatching the resolved action via `explorer:open` / `explorer:compare` / `explorer:repack` IPC to the renderer. See vault `Architecture.md` "Explorer Launch Architecture" for the full flow.
 
 ---
 

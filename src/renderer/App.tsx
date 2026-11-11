@@ -48,7 +48,7 @@ declare global {
       onPlaylistStateUpdate: (callback: (state: any) => void) => void;
       sendPlaylistAction: (action: any) => void;
       onPlaylistAction: (callback: (action: any) => void) => void;
-      onExplorerOpen: (callback: (payload: { files: FileInfo[]; mode: 'replace' | 'append'; sortDestination: string | null }) => void) => void;
+      onExplorerOpen: (callback: (payload: { files: FileInfo[]; mode: 'replace' | 'append'; sortDestination: string | null; startPath?: string | null }) => void) => void;
       onExplorerCompare: (callback: (payload: { left: FileInfo; right: FileInfo }) => void) => void;
       onExplorerRepack: (callback: (payload: { file: FileInfo }) => void) => void;
       getThumb: (fullPath: string) => Promise<{ status: 'ready'; url: string } | { status: 'failed'; reason: string }>;
@@ -960,15 +960,18 @@ function ViewerWindow() {
   }, [doExtract]);
 
   // Viewer drop = replace playlist
-  const handleViewerDrop = useCallback((loadedFiles: FileInfo[], sortDest: string | null) => {
+  // startIndex: only the Explorer "Open this file" verb passes it — the whole
+  // folder loads, but the viewer starts on the clicked file instead of the first.
+  const handleViewerDrop = useCallback((loadedFiles: FileInfo[], sortDest: string | null, startIndex = 0) => {
+    const start = startIndex >= 0 && startIndex < loadedFiles.length ? startIndex : 0;
     ps.setFiles(loadedFiles);
-    ps.setCurrentIndex(0);
+    ps.setCurrentIndex(start);
     ps.setSortDestination(sortDest);
-    ps.setViewedPaths(new Set([loadedFiles[0]?.fullPath].filter(Boolean)));
+    ps.setViewedPaths(new Set([loadedFiles[start]?.fullPath].filter(Boolean)));
     filesRef.current = loadedFiles;
-    indexRef.current = 0;
-    if (loadedFiles[0]) doExtract(loadedFiles[0].fullPath);
-    window.electronAPI?.broadcastState({ files: loadedFiles, currentIndex: 0, sortDestination: sortDest });
+    indexRef.current = start;
+    if (loadedFiles[start]) doExtract(loadedFiles[start].fullPath);
+    window.electronAPI?.broadcastState({ files: loadedFiles, currentIndex: start, sortDestination: sortDest });
   }, [doExtract]);
 
   // Docked playlist drop = append to bottom of playlist
@@ -1198,10 +1201,21 @@ function ViewerWindow() {
   useEffect(() => {
     if (!window.electronAPI) return;
     if (typeof (window.electronAPI as any).onExplorerOpen !== 'function') return;
-    window.electronAPI.onExplorerOpen(({ files, mode, sortDestination }) => {
+    window.electronAPI.onExplorerOpen(({ files, mode, sortDestination, startPath }) => {
       if (!files || files.length === 0) return;
       if (mode === 'replace') {
-        handleViewerDrop(files, sortDestination);
+        let startIndex = 0;
+        if (startPath) {
+          // Windows paths are case-insensitive; Explorer's %1 casing can differ
+          // from what the folder scan returns.
+          const want = startPath.toLowerCase();
+          startIndex = files.findIndex(f => f.fullPath.toLowerCase() === want);
+          if (startIndex < 0) {
+            startIndex = 0;
+            ps.addLog(`Couldn't find "${startPath.split(/[\\/]/).pop() ?? startPath}" in its folder — started at the first file instead`, 'text-amber-400', '⚠️');
+          }
+        }
+        handleViewerDrop(files, sortDestination, startIndex);
       } else {
         handlePlaylistDrop(files, sortDestination);
       }
@@ -1236,7 +1250,7 @@ function ViewerWindow() {
         setPendingRepackPath(file.fullPath);
       });
     }
-  }, [handleViewerDrop, handlePlaylistDrop, ps.enterAdhocCompare, doExtract]);
+  }, [handleViewerDrop, handlePlaylistDrop, ps.enterAdhocCompare, doExtract, ps.addLog]);
 
   // Watcher: when Explorer's "Repack this CBZ" verb fires we set
   // `pendingRepackPath` and kick off extraction. Repack mode requires

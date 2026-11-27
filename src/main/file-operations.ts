@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { execFile } from 'child_process';
 
 /**
  * Long-path-safe wrapper for any fs operation that takes a user-supplied path.
@@ -236,36 +237,98 @@ export function sortFile(
   return { destPath, isDupe };
 }
 
+/** Name of the per-drive undo-trash holding folder created at a drive's root. */
+export const HOLDING_DIR_NAME = '.cbz-player-undo-trash';
+
 /**
- * Move a file into the undo-trash holding folder used to make purge undoable.
+ * The holding folder on the SAME drive as `filePath` (e.g. `H:\.cbz-player-undo-trash`).
+ *
+ * WHY PER-DRIVE (session 18): the holding folder used to live only in
+ * %APPDATA% on C:. Purging a file from another drive then couldn't be a rename
+ * (EXDEV), so it fell back to a synchronous whole-file copy on the main process,
+ * freezing the entire app for the copy's duration — a 220 MB file hung it until
+ * Windows killed it. A same-drive rename is instant regardless of file size, and
+ * the later graduation to the Recycle Bin stays on that drive too (instant).
+ */
+export function holdingFolderFor(filePath: string): string {
+  return path.join(path.parse(filePath).root, HOLDING_DIR_NAME);
+}
+
+/** Create a holding folder if missing. A newly created per-drive one is hidden
+ *  so it doesn't clutter the drive root in Explorer (cosmetic only — if attrib
+ *  fails, the folder simply stays visible, which is self-evident to the user). */
+function ensureHoldingFolder(dir: string, hide: boolean): void {
+  if (fs.existsSync(nsp(dir))) return;
+  fs.mkdirSync(nsp(dir), { recursive: true });
+  if (hide) execFile('attrib', ['+h', dir], () => {});
+}
+
+/** Make the unique per-file subfolder and return the held path inside it. */
+function makeHeldPath(holdingDir: string, filePath: string): string {
+  const stamp = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+  const subdir = path.join(holdingDir, stamp);
+  fs.mkdirSync(nsp(subdir), { recursive: true });
+  return path.join(subdir, path.basename(filePath));
+}
+
+export interface HeldResult {
+  destPath: string;
+  /** The holding folder actually used — the caller records it for the startup sweep. */
+  holdingFolder: string;
+  /** Set when the fast same-drive path couldn't be used; the renderer logs it. */
+  warning?: string;
+}
+
+/**
+ * Move a file into an undo-trash holding folder used to make purge undoable.
  * Each held file gets its own UUID-ish subfolder so the file keeps its
  * original basename — that's what shell.trashItem will record in the real
  * Windows Recycle Bin when this file is eventually "graduated."
  *
- * Returns the new path inside the holding folder.
+ * Normal path: instant rename into the holding folder on the file's own drive.
+ * Fallback (that folder can't be created, or the rename crosses volumes, e.g. a
+ * mount point): copy into `fallbackFolder` ASYNCHRONOUSLY so the app never
+ * freezes, and return a `warning` so the slower path is visible, not silent.
+ * Other rename errors (e.g. a file lock from extraction) are thrown so the
+ * caller's retry loop handles them — they must NOT trigger a copy.
  */
-export function moveToHolding(filePath: string, holdingFolder: string): string {
+export async function moveToHolding(filePath: string, fallbackFolder: string): Promise<HeldResult> {
   if (!fs.existsSync(nsp(filePath))) {
     throw new Error(`Source file not found: ${path.basename(filePath)}`);
   }
-  if (!fs.existsSync(nsp(holdingFolder))) {
-    fs.mkdirSync(nsp(holdingFolder), { recursive: true });
-  }
-  const stamp = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
-  const subdir = path.join(holdingFolder, stamp);
-  fs.mkdirSync(nsp(subdir), { recursive: true });
-  const destPath = path.join(subdir, path.basename(filePath));
+
+  const sameDrive = holdingFolderFor(filePath);
+  let sameDriveProblem: string;
+  let heldPath: string | null = null;
   try {
-    fs.renameSync(nsp(filePath), nsp(destPath));
+    ensureHoldingFolder(sameDrive, true);
+    heldPath = makeHeldPath(sameDrive, filePath);
+    fs.renameSync(nsp(filePath), nsp(heldPath));
+    return { destPath: heldPath, holdingFolder: sameDrive };
   } catch (err: any) {
-    if (err?.code === 'EXDEV') {
-      fs.copyFileSync(nsp(filePath), nsp(destPath));
-      fs.unlinkSync(nsp(filePath));
-    } else {
-      throw err;
-    }
+    if (heldPath) cleanupHoldingSubfolder(heldPath);
+    // A rename error other than "different volume" is a real problem with the
+    // file (locked, permissions, vanished) — surface it, don't copy around it.
+    if (heldPath && err?.code !== 'EXDEV') throw err;
+    sameDriveProblem = err?.message ?? String(err);
   }
-  return destPath;
+
+  ensureHoldingFolder(fallbackFolder, false);
+  const destPath = makeHeldPath(fallbackFolder, filePath);
+  try {
+    await fs.promises.copyFile(nsp(filePath), nsp(destPath));
+  } catch (err) {
+    // Never leave a half-written copy behind looking like a real held file.
+    try { fs.unlinkSync(nsp(destPath)); } catch {}
+    cleanupHoldingSubfolder(destPath);
+    throw err;
+  }
+  await fs.promises.unlink(nsp(filePath));
+  return {
+    destPath,
+    holdingFolder: fallbackFolder,
+    warning: `Couldn't use a holding folder on ${path.parse(filePath).root} (${sameDriveProblem}) — the file was copied to the app's own folder instead, which is slower for big files.`,
+  };
 }
 
 /**

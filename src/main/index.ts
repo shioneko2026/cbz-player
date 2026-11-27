@@ -5,7 +5,7 @@ import fs from 'fs';
 import { execFile } from 'child_process';
 import sevenBin from '7zip-bin';
 import { createViewerWindow, createPlaylistWindow, getViewerWindow, getPlaylistWindow, getWindowBounds, sendToAll, setImmerseEnabled, destroyAllBlackouts } from './window-manager';
-import { scanForCbzFiles, getFileInfoFromPaths, detectSortDestination, ensureSortFolders, sortFile, unsortFile, moveToHolding, cleanupHoldingSubfolder, listStrandedHoldingFiles, renameFile, resolveCategoryBasePath, DEFAULT_CATEGORIES, SUPPORTED_ARCHIVE_EXTS } from './file-operations';
+import { scanForCbzFiles, getFileInfoFromPaths, detectSortDestination, ensureSortFolders, sortFile, unsortFile, moveToHolding, cleanupHoldingSubfolder, listStrandedHoldingFiles, HOLDING_DIR_NAME, renameFile, resolveCategoryBasePath, DEFAULT_CATEGORIES, SUPPORTED_ARCHIVE_EXTS } from './file-operations';
 import { loadConfig, saveConfig } from './config-store';
 import { extractCbz, cleanupTemp, cleanupSlot, resolveImage, getSlotSources, getSlotNames, hasSlot, getSlotDebugInfo, type ImageSource } from './cbz-extractor';
 import { requestThumb, cancelThumb, clearCache as clearThumbCache, getCacheStats as getThumbCacheStats, getCacheDir as getThumbCacheDir, initThumbCache, setRendererConverter } from './thumbnail-service';
@@ -361,11 +361,45 @@ function flushExplorerArgs() {
   }
 }
 
-// Undo-trash holding folder. Purges go here first (instead of straight to
+// Undo-trash holding folders. Purges go here first (instead of straight to
 // the Recycle Bin) so they can be undone via Ctrl+Z. On the next purge, on
 // app quit, or on next startup (sweep), held files graduate to the actual
 // Windows Recycle Bin via shell.trashItem.
-const holdingFolder = path.join(app.getPath('userData'), 'cbz-player-undo-trash');
+//
+// Since session 18 the normal holding folder is PER DRIVE (`<root>\.cbz-player-undo-trash`,
+// see holdingFolderFor) so a purge is an instant rename. This app-data folder is
+// now only the fallback when a drive's own folder can't be used — and it is still
+// swept at startup because older builds held every purge here.
+const fallbackHoldingFolder = path.join(app.getPath('userData'), 'cbz-player-undo-trash');
+
+// Every per-drive holding folder this app has ever used, so the startup sweep
+// can find stranded files without probing every drive letter (an offline
+// network drive can stall that). Kept in its OWN small file, not the settings
+// config: the Settings dialog writes back a snapshot of the config it loaded,
+// which would silently drop a folder recorded while it was open.
+const holdingRegistryPath = path.join(app.getPath('userData'), 'holding-folders.json');
+
+function loadHoldingRegistry(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(holdingRegistryPath, 'utf-8'));
+    return Array.isArray(parsed) ? parsed.filter((p): p is string => typeof p === 'string') : [];
+  } catch {
+    return []; // missing on first run — nothing recorded yet
+  }
+}
+
+function rememberHoldingFolder(dir: string): void {
+  if (dir === fallbackHoldingFolder) return;
+  const known = loadHoldingRegistry();
+  if (known.some(k => k.toLowerCase() === dir.toLowerCase())) return;
+  fs.writeFileSync(holdingRegistryPath, JSON.stringify([...known, dir], null, 2));
+}
+
+/** True when `heldPath` sits in `<some holding folder>\<stamp>\<file>`. */
+function isHeldPath(heldPath: string): boolean {
+  const holdingDir = path.dirname(path.dirname(heldPath));
+  return holdingDir === fallbackHoldingFolder || path.basename(holdingDir) === HOLDING_DIR_NAME;
+}
 
 // Subsequent launches (Explorer right-click → Open / Compare with multi-select,
 // or any other second invocation) hand their argv to this instance via Electron's
@@ -384,17 +418,19 @@ app.whenReady().then(() => {
   // second-instance events get batched together.
   enqueueExplorerArgs(parseExplorerArgv(process.argv));
 
-  // Ensure the holding folder exists, and sweep anything stranded by a
-  // previous crashed/force-closed session into the real Recycle Bin.
-  try {
-    if (!fs.existsSync(holdingFolder)) fs.mkdirSync(holdingFolder, { recursive: true });
-    const stranded = listStrandedHoldingFiles(holdingFolder);
-    for (const p of stranded) {
-      shell.trashItem(p).then(() => cleanupHoldingSubfolder(p)).catch(() => {
-        // Best-effort sweep — if it fails we leave it; next startup tries again.
-      });
-    }
-  } catch {}
+  // Sweep anything stranded by a previous crashed/force-closed session into
+  // the real Recycle Bin — from the app-data fallback folder AND every
+  // per-drive holding folder ever used. A drive that isn't connected right now
+  // simply has nothing to list; its files are swept on a later startup.
+  for (const dir of [fallbackHoldingFolder, ...loadHoldingRegistry()]) {
+    try {
+      for (const p of listStrandedHoldingFiles(dir)) {
+        shell.trashItem(p).then(() => cleanupHoldingSubfolder(p)).catch(() => {
+          // Best-effort sweep — if it fails we leave it; next startup tries again.
+        });
+      }
+    } catch {}
+  }
 
   // Register protocol handler for extracted images
   // URL format: cbz-image://host/{extractionId}/{filename}
@@ -843,8 +879,15 @@ app.whenReady().then(() => {
         // bookkeeping will call `file:graduate-purge` to push the previously
         // held file into the real Recycle Bin when a new sort overwrites the
         // undo snapshot, and on app quit.
-        const heldPath = await retryOperation(async () => moveToHolding(filePath, holdingFolder));
-        return { success: true, isDupe: false, destPath: heldPath, action: 'purge' };
+        const held = await retryOperation(() => moveToHolding(filePath, fallbackHoldingFolder));
+        // Recording the folder must not turn a completed purge into a "failed"
+        // one (the file has already moved) — so it gets its own try, and a
+        // failure is reported alongside the success instead of replacing it.
+        let warning = held.warning;
+        try { rememberHoldingFolder(held.holdingFolder); } catch (err: any) {
+          warning = [warning, `Couldn't record the holding folder ${held.holdingFolder} for the startup clean-up (${err?.message ?? err}).`].filter(Boolean).join(' ');
+        }
+        return { success: true, isDupe: false, destPath: held.destPath, action: 'purge', warning };
       } catch (err: any) {
         return { success: false, error: err.message ?? 'Failed to purge' };
       }
@@ -868,8 +911,7 @@ app.whenReady().then(() => {
       const file = await retryOperation(async () => unsortFile(currentPath, originalPath));
       // If the file lived in our holding folder, its UUID subfolder is now
       // empty — tidy up so the holding folder doesn't accumulate empties.
-      const parentDir = path.dirname(currentPath);
-      if (path.dirname(parentDir) === holdingFolder) {
+      if (isHeldPath(currentPath)) {
         cleanupHoldingSubfolder(currentPath);
       }
       return { success: true, file };

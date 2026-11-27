@@ -24,7 +24,7 @@ declare global {
       loadPaths: (filePaths: string[]) => Promise<{ files: FileInfo[]; sortDestination: string | null }>;
       pickFolder: () => Promise<string | null>;
       getPathForFile: (file: File) => string;
-      sortFile: (filePath: string, categoryId: string, sortDest: string) => Promise<{ success: boolean; isDupe?: boolean; destPath?: string; error?: string; action?: string }>;
+      sortFile: (filePath: string, categoryId: string, sortDest: string) => Promise<{ success: boolean; isDupe?: boolean; destPath?: string; error?: string; action?: string; warning?: string }>;
       unsortFile: (currentPath: string, originalPath: string) => Promise<{ success: boolean; file?: FileInfo; error?: string }>;
       graduatePurge: (heldPath: string) => Promise<{ success: boolean; error?: string }>;
       renameFile: (oldPath: string, newName: string) => Promise<{ success: boolean; file: FileInfo | null; error: string | null }>;
@@ -354,6 +354,9 @@ function usePlaylistState() {
         addLog(`${pos} ${info.label}: ${file.name}${result.isDupe ? ' (dupe)' : ''}`, info.color, info.emoji);
         incrementStat(info.stat);
       }
+      // The sort succeeded but took a degraded path (e.g. purge couldn't use
+      // the instant same-drive holding folder) — say so rather than hide it.
+      if (result.warning) addLog(result.warning, 'text-amber-400', '⚠️');
 
       // Single-level undo: setting a new snapshot loses the previous one.
       // If the previous one was a purge (file lives in the holding folder),

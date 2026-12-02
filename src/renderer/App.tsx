@@ -766,6 +766,12 @@ function ViewerWindow() {
   const [error, setError] = useState<string | null>(null);
   const extractionCounterRef = useRef(0);
   const lastLoggedOpenRef = useRef<string | null>(null);
+  // The file the viewer most recently asked to unpack (in flight or done).
+  // Every broadcastState echoes back to this window via state:update; without
+  // this guard the echo unpacked the same file a second time, in parallel and
+  // uncancellable — doubling the memory spike on large archives. Cleared when
+  // an unpack fails so re-selecting that file still retries.
+  const extractRequestedPathRef = useRef<string | null>(null);
   const filesRef = useRef<FileInfo[]>([]);
   const indexRef = useRef<number>(0);
 
@@ -820,6 +826,7 @@ function ViewerWindow() {
 
     const myCounter = ++extractionCounterRef.current;
     const slot = `main-${myCounter}`;
+    extractRequestedPathRef.current = filePath;
 
     setExtracting(true);
     setError(null);
@@ -837,7 +844,7 @@ function ViewerWindow() {
         return;
       }
 
-      if (result.error) { setError(result.error); setImages([]); setImageNames([]); setTopLevelFolder(''); setExtractionId(null); }
+      if (result.error) { extractRequestedPathRef.current = null; setError(result.error); setImages([]); setImageNames([]); setTopLevelFolder(''); setExtractionId(null); }
       else {
         setImages(result.images);
         setImageNames(result.imageNames ?? []);
@@ -891,7 +898,10 @@ function ViewerWindow() {
       const file = f[idx];
       if (file) {
         ps.setViewedPaths(prev => new Set(prev).add(file.fullPath));
-        doExtract(file.fullPath);
+        // Skip the echo of our own broadcast: this file is already being shown
+        // or unpacked. A genuinely different file (detached-playlist navigation,
+        // sort/purge advancing) still unpacks here.
+        if (extractRequestedPathRef.current !== file.fullPath) doExtract(file.fullPath);
       }
     });
   }, [doExtract]);

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { FileInfo } from './lib/types';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
@@ -1138,10 +1138,18 @@ function ViewerWindow() {
       ps.renamingIndex, ps.compareMode, ps.compareFileIndex, ps.comparePickMode,
       ps.comparePickTwoMode, ps.compareLeftIndex, ps.lastUndo]);
 
-  // Listen for actions from detached playlist window
-  useEffect(() => {
-    if (!window.electronAPI) return;
-    window.electronAPI.onPlaylistAction((action: any) => {
+  // Listen for actions from detached playlist window.
+  // The IPC listener is registered ONCE (preload's on* helpers can't be
+  // unsubscribed, so re-registering would stack duplicates). It must therefore
+  // never close over `ps` directly: it used to, and kept the FIRST render's
+  // state forever — files = [] — so Next/Back/Random, sort, undo and shuffle
+  // from the detached window silently did nothing, and a playlist click showed
+  // the file without moving the highlight (so a following sort/purge hit the
+  // highlighted file, not the one on screen). The handler is rebuilt every
+  // render into a ref; the one-time listener always calls the latest version.
+  const playlistActionRef = useRef<(action: any) => void>(() => {});
+  useLayoutEffect(() => {
+    playlistActionRef.current = (action: any) => {
       switch (action.type) {
         case 'navigate': ps.navigate(action.direction); break;
         case 'refresh': ps.refreshPlaylist(); break;
@@ -1202,8 +1210,12 @@ function ViewerWindow() {
           break;
         }
       }
-    });
-  }, [doExtract]);
+    };
+  });
+  useEffect(() => {
+    if (!window.electronAPI) return;
+    window.electronAPI.onPlaylistAction((action: any) => playlistActionRef.current(action));
+  }, []);
 
   // Explorer launch dispatch (main → viewer): files arrive here after main has
   // batched a cold-start or second-instance argv via its debounce, parsed the
@@ -1771,6 +1783,13 @@ function PlaylistWindow() {
       case 'toggle-shuffle': send({ type: 'setShuffle', value: !state.shuffleEnabled }); break;
       case 'focus-search': playlistSearchRef.current?.focus(); break;
       case 'randomize-playlist': send({ type: 'randomizePlaylist' }); break;
+      // Sort keys. Missing from this window since v0.5.0 — useHotkeys dispatched
+      // them and they fell through, so only the sort BUTTONS worked here. Same
+      // route as the buttons (onSort below): the viewer runs handleSort on the
+      // file it is actually showing.
+      case 'keep': case 'purge': case 'fix': case 'translate':
+      case 'inquire': case 'unreadable':
+        send({ type: 'sort', categoryId: action }); break;
       case 'undo': send({ type: 'undo' }); break;
       case 'quit': window.electronAPI?.quitApp({
         paneDark: state.paneDark,

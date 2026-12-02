@@ -422,14 +422,18 @@ app.whenReady().then(() => {
   // the real Recycle Bin — from the app-data fallback folder AND every
   // per-drive holding folder ever used. A drive that isn't connected right now
   // simply has nothing to list; its files are swept on a later startup.
+  // Fully async: listing never blocks startup, even on a drive slow to answer.
+  // Network paths are skipped outright — purges are never held on them (no
+  // Recycle Bin there; see moveToHolding), so a listed one can only be stale.
   for (const dir of [fallbackHoldingFolder, ...loadHoldingRegistry()]) {
-    try {
-      for (const p of listStrandedHoldingFiles(dir)) {
+    if (dir.startsWith('\\\\')) continue;
+    listStrandedHoldingFiles(dir).then((stranded) => {
+      for (const p of stranded) {
         shell.trashItem(p).then(() => cleanupHoldingSubfolder(p)).catch(() => {
           // Best-effort sweep — if it fails we leave it; next startup tries again.
         });
       }
-    } catch {}
+    });
   }
 
   // Register protocol handler for extracted images

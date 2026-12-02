@@ -254,6 +254,43 @@ export function holdingFolderFor(filePath: string): string {
   return path.join(path.parse(filePath).root, HOLDING_DIR_NAME);
 }
 
+// Drive type per drive root, asked once per session (~0.25 s each).
+const driveTypeCache = new Map<string, Promise<string>>();
+
+/**
+ * Windows drive type of a drive root: "Fixed", "Removable", "Network", "CDRom",
+ * "Ram", "NoRootDirectory" or "Unknown". Uses .NET's DriveInfo, whose answer is
+ * an enum name and so is the same on every Windows language (fsutil's text is
+ * translated). A UNC path (\\server\share) is always "Network". If the query
+ * itself fails, the result starts with "Unknown" and carries the reason, and it
+ * is not cached so the next purge asks again.
+ *
+ * WHY (session 18 review): only Fixed drives have a Recycle Bin. On a USB stick
+ * or a network drive, sending a held file "to the Recycle Bin" deletes it for
+ * good, so those drives must not hold purges on themselves.
+ */
+export function getDriveType(root: string): Promise<string> {
+  if (root.startsWith('\\\\')) return Promise.resolve('Network');
+  const key = root.toUpperCase();
+  const cached = driveTypeCache.get(key);
+  if (cached) return cached;
+  const query = new Promise<string>((resolve) => {
+    const escaped = root.replace(/'/g, "''");
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[System.IO.DriveInfo]::new('${escaped}').DriveType`],
+      { timeout: 10000 }, (err, stdout) => {
+        const type = String(stdout ?? '').trim();
+        if (err || !type) {
+          driveTypeCache.delete(key);
+          resolve(`Unknown (${err?.message ?? 'no answer'})`);
+        } else {
+          resolve(type);
+        }
+      });
+  });
+  driveTypeCache.set(key, query);
+  return query;
+}
+
 /** Create a holding folder if missing. A newly created per-drive one is hidden
  *  so it doesn't clutter the drive root in Explorer (cosmetic only — if attrib
  *  fails, the folder simply stays visible, which is self-evident to the user). */
@@ -285,10 +322,15 @@ export interface HeldResult {
  * original basename — that's what shell.trashItem will record in the real
  * Windows Recycle Bin when this file is eventually "graduated."
  *
- * Normal path: instant rename into the holding folder on the file's own drive.
- * Fallback (that folder can't be created, or the rename crosses volumes, e.g. a
- * mount point): copy into `fallbackFolder` ASYNCHRONOUSLY so the app never
- * freezes, and return a `warning` so the slower path is visible, not silent.
+ * Normal path (FIXED drives only): instant rename into the holding folder on
+ * the file's own drive.
+ * Fallback: copy into `fallbackFolder` (app data, on C:) ASYNCHRONOUSLY so the
+ * app never freezes, and return a `warning` so the slower path is visible, not
+ * silent. Used when the drive is not Fixed (USB stick, network drive — they
+ * have no Recycle Bin, so holding there would make the later "send to Recycle
+ * Bin" a permanent delete; on C: it lands in C:'s Recycle Bin as before), when
+ * the drive type can't be determined, when the drive's holding folder can't be
+ * created, or when the rename crosses volumes (e.g. a mount point).
  * Other rename errors (e.g. a file lock from extraction) are thrown so the
  * caller's retry loop handles them — they must NOT trigger a copy.
  */
@@ -297,20 +339,28 @@ export async function moveToHolding(filePath: string, fallbackFolder: string): P
     throw new Error(`Source file not found: ${path.basename(filePath)}`);
   }
 
-  const sameDrive = holdingFolderFor(filePath);
+  const root = path.parse(filePath).root;
+  const driveType = await getDriveType(root);
   let sameDriveProblem: string;
-  let heldPath: string | null = null;
-  try {
-    ensureHoldingFolder(sameDrive, true);
-    heldPath = makeHeldPath(sameDrive, filePath);
-    fs.renameSync(nsp(filePath), nsp(heldPath));
-    return { destPath: heldPath, holdingFolder: sameDrive };
-  } catch (err: any) {
-    if (heldPath) cleanupHoldingSubfolder(heldPath);
-    // A rename error other than "different volume" is a real problem with the
-    // file (locked, permissions, vanished) — surface it, don't copy around it.
-    if (heldPath && err?.code !== 'EXDEV') throw err;
-    sameDriveProblem = err?.message ?? String(err);
+  if (driveType === 'Fixed') {
+    const sameDrive = holdingFolderFor(filePath);
+    let heldPath: string | null = null;
+    try {
+      ensureHoldingFolder(sameDrive, true);
+      heldPath = makeHeldPath(sameDrive, filePath);
+      fs.renameSync(nsp(filePath), nsp(heldPath));
+      return { destPath: heldPath, holdingFolder: sameDrive };
+    } catch (err: any) {
+      if (heldPath) cleanupHoldingSubfolder(heldPath);
+      // A rename error other than "different volume" is a real problem with the
+      // file (locked, permissions, vanished) — surface it, don't copy around it.
+      if (heldPath && err?.code !== 'EXDEV') throw err;
+      sameDriveProblem = `Couldn't use a holding folder on ${root} (${err?.message ?? String(err)})`;
+    }
+  } else if (driveType.startsWith('Unknown')) {
+    sameDriveProblem = `Couldn't tell what kind of drive ${root} is (${driveType}), so it was treated as having no Recycle Bin`;
+  } else {
+    sameDriveProblem = `${root} is a ${driveType.toLowerCase()} drive, which has no Recycle Bin`;
   }
 
   ensureHoldingFolder(fallbackFolder, false);
@@ -327,7 +377,7 @@ export async function moveToHolding(filePath: string, fallbackFolder: string): P
   return {
     destPath,
     holdingFolder: fallbackFolder,
-    warning: `Couldn't use a holding folder on ${path.parse(filePath).root} (${sameDriveProblem}) — the file was copied to the app's own folder instead, which is slower for big files.`,
+    warning: `${sameDriveProblem} — the file was copied to the app's own folder on C: instead, so it can still be undone and still goes to the Recycle Bin. Slower for big files.`,
   };
 }
 
@@ -349,23 +399,31 @@ export function cleanupHoldingSubfolder(heldPath: string): void {
  * List all files currently in the holding folder. Called once at startup so
  * the caller can graduate any stranded files from a crashed previous session
  * to the real Recycle Bin. Returns absolute paths.
+ *
+ * ASYNC on purpose (session 18 review): it runs on startup for every holding
+ * folder ever used. A synchronous read of a drive that is slow to answer
+ * (asleep, disconnected) would freeze the whole app until Windows gives up;
+ * async reads wait in the background instead. A folder that can't be read
+ * (missing, drive not connected) has nothing to list — next startup retries.
  */
-export function listStrandedHoldingFiles(holdingFolder: string): string[] {
-  if (!fs.existsSync(nsp(holdingFolder))) return [];
-  const out: string[] = [];
+export async function listStrandedHoldingFiles(holdingFolder: string): Promise<string[]> {
+  let entries: fs.Dirent[];
   try {
-    const entries = fs.readdirSync(nsp(holdingFolder), { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const subdir = path.join(holdingFolder, entry.name);
-      try {
-        const subEntries = fs.readdirSync(nsp(subdir), { withFileTypes: true });
-        for (const sub of subEntries) {
-          if (sub.isFile()) out.push(path.join(subdir, sub.name));
-        }
-      } catch {}
-    }
-  } catch {}
+    entries = await fs.promises.readdir(nsp(holdingFolder), { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const subdir = path.join(holdingFolder, entry.name);
+    try {
+      const subEntries = await fs.promises.readdir(nsp(subdir), { withFileTypes: true });
+      for (const sub of subEntries) {
+        if (sub.isFile()) out.push(path.join(subdir, sub.name));
+      }
+    } catch {}
+  }
   return out;
 }
 

@@ -1241,6 +1241,10 @@ function ViewerWindow() {
         }
         case 'sort': ps.handleSort(action.categoryId); break;
         case 'undo': ps.handleUndo(); break;
+        // Ctrl+Q pressed in the detached playlist window. The session counts
+        // live here in the viewer, so the viewer runs the quit — the detached
+        // window used to quit by itself and no session log was ever written.
+        case 'quit': handleAction('quit'); break;
         case 'openSettings': setSettingsOpen(true); break;
         case 'repack': if (images.length > 0 && !repackMode && !ps.compareMode) setRepackMode(true); break;
         case 'enterComparePickMode': ps.enterComparePickMode(); break;
@@ -1841,14 +1845,12 @@ function PlaylistWindow() {
       case 'inquire': case 'unreadable':
         send({ type: 'sort', categoryId: action }); break;
       case 'undo': send({ type: 'undo' }); break;
-      case 'quit': window.electronAPI?.quitApp({
-        paneDark: state.paneDark,
-        viewerDark: state.viewerDark,
-        isDocked: state.isDocked,
-        pendingPurgeHeldPath: state.pendingPurgeHeldPath,
-      }); break;
+      // Hand the quit to the viewer: only it has the session stats and page
+      // counts the session log needs. Quitting from here directly skipped the
+      // log entirely. (If the viewer is gone, main quits the app anyway.)
+      case 'quit': send({ type: 'quit' }); break;
     }
-  }, [send, state.compareMode, state.comparePickMode, state.comparePickTwoMode, state.paneDark, state.viewerDark, state.isDocked, state.shuffleEnabled]);
+  }, [send, state.compareMode, state.comparePickMode, state.comparePickTwoMode, state.shuffleEnabled]);
 
   useHotkeys({ onAction: handleAction });
 

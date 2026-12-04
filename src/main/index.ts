@@ -1102,8 +1102,13 @@ app.whenReady().then(() => {
   // ─── Playlist actions: detached playlist → viewer ───────────────────────────
   ipcMain.on('playlist:action', (_event, action: any) => {
     const vw = getViewerWindow();
-    if (vw && !vw.isDestroyed()) {
+    if (vw && !vw.isDestroyed() && !vw.webContents.isCrashed()) {
       vw.webContents.send('playlist:action-received', action);
+    } else if (action?.type === 'quit') {
+      // The detached playlist hands Ctrl+Q to the viewer, which owns the
+      // session log. With no live viewer to ask, still quit rather than
+      // leave a window that ignores Ctrl+Q.
+      app.quit();
     }
   });
 

@@ -8,6 +8,10 @@ interface CbzViewerProps {
   extractionId: string;
   darkMode: boolean;
   onPageChange?: (page: number) => void;
+  /** Pages (0-based) that have just been on screen. Feeds the session log's
+   *  "pages read" count. Called repeatedly with overlapping pages; the
+   *  receiver de-duplicates. */
+  onPagesShown?: (pages: number[]) => void;
   onNextFile?: () => void;
   onPrevFile?: () => void;
   centerPage?: boolean;
@@ -50,7 +54,7 @@ function useImageRetry(maxRetries = 3, delay = 300) {
   return { handleError, reset };
 }
 
-export default function CbzViewer({ images, extractionId, darkMode, onPageChange, onNextFile, onPrevFile, centerPage, centerOffset, onToggleCenter, controlsHideDelay = 1500, controlBarMode = 'auto-hide', bgColor }: CbzViewerProps) {
+export default function CbzViewer({ images, extractionId, darkMode, onPageChange, onPagesShown, onNextFile, onPrevFile, centerPage, centerOffset, onToggleCenter, controlsHideDelay = 1500, controlBarMode = 'auto-hide', bgColor }: CbzViewerProps) {
   const imageUrl = (filename: string) => `cbz-image://host/${extractionId}/${filename}`;
   const [viewMode, setViewMode] = useState<ViewMode>('single');
   const [fitMode, setFitMode] = useState<FitMode>('fit-page');
@@ -272,6 +276,45 @@ export default function CbzViewer({ images, extractionId, darkMode, onPageChange
 
   useEffect(() => { onPageChange?.(currentPage); }, [currentPage, onPageChange]);
 
+  // Pages-read reporting, paged modes. Uses displayedPage — what is actually
+  // in the DOM — not currentPage: holding an arrow key moves currentPage past
+  // pages that never finish decoding, and those were never seen. Dual mode
+  // shows two pages per spread, so both count.
+  useEffect(() => {
+    if (!onPagesShown || viewMode === 'scroll' || totalPages === 0) return;
+    const shown = [displayedPage];
+    if (isDual && displayedPage + 1 < totalPages) shown.push(displayedPage + 1);
+    onPagesShown(shown);
+  }, [displayedPage, viewMode, isDual, totalPages, onPagesShown]);
+
+  // Pages-read reporting, Scroll mode. There is no "current page" there, so
+  // watch which pages scroll into view. A page counts once at least half of
+  // it is visible, or it fills at least half the viewer (tall pages read at
+  // fit-width can never be half visible). Zero-height pages are ignored:
+  // before their image loads they all sit stacked at the top and would
+  // report as fully visible.
+  const scrollAreaRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!onPagesShown || viewMode !== 'scroll') return;
+    const root = scrollAreaRef.current;
+    if (!root) return;
+    const thresholds = Array.from({ length: 21 }, (_, i) => i / 20);
+    const observer = new IntersectionObserver((entries) => {
+      const seen: number[] = [];
+      for (const e of entries) {
+        if (!e.isIntersecting || !e.rootBounds || e.boundingClientRect.height <= 0) continue;
+        const halfVisible = e.intersectionRatio >= 0.5;
+        const fillsHalfView = e.intersectionRect.height >= e.rootBounds.height * 0.5;
+        if (!halfVisible && !fillsHalfView) continue;
+        const idx = Number((e.target as HTMLElement).dataset.page);
+        if (Number.isInteger(idx)) seen.push(idx);
+      }
+      if (seen.length) onPagesShown(seen);
+    }, { root, threshold: thresholds });
+    root.querySelectorAll('img[data-page]').forEach(el => observer.observe(el));
+    return () => observer.disconnect();
+  }, [viewMode, images, onPagesShown]);
+
   // Fullscreen change detection — check both browser and Electron fullscreen
   useEffect(() => {
     const handler = () => setIsFullscreen(!!document.fullscreenElement);
@@ -434,9 +477,9 @@ export default function CbzViewer({ images, extractionId, darkMode, onPageChange
         )}
         {isDual && renderDualPages()}
         {viewMode === 'scroll' && (
-          <div className="h-full w-full overflow-y-auto flex flex-col items-center">
+          <div ref={scrollAreaRef} className="h-full w-full overflow-y-auto flex flex-col items-center">
             {images.map((img, idx) => (
-              <img key={img} src={imageUrl(img)} alt={`Page ${idx + 1}`} style={{ width: '100%', height: 'auto' }} draggable={false} />
+              <img key={img} data-page={idx} src={imageUrl(img)} alt={`Page ${idx + 1}`} style={{ width: '100%', height: 'auto' }} draggable={false} />
             ))}
             <div className={`py-8 text-2xl font-light select-none ${darkMode ? 'text-zinc-800' : 'text-zinc-300'}`}>
               Last Page

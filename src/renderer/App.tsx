@@ -127,6 +127,11 @@ interface SessionStats {
   unreadable: number;
 }
 
+// The six sort outcomes — the counters that get a "pages read" figure too.
+type SortStatKey = 'kept' | 'purged' | 'fixed' | 'translated' | 'inquired' | 'unreadable';
+type PageStats = Record<SortStatKey, number>;
+const EMPTY_PAGE_STATS: PageStats = { kept: 0, purged: 0, fixed: 0, translated: 0, inquired: 0, unreadable: 0 };
+
 // Snapshot of the most recent move-style sort, so Ctrl+Z (or the Undo button)
 // can reverse it. Single-level — overwritten on each sort, cleared on undo,
 // and cleared on purge (which is intentionally not undoable here).
@@ -136,8 +141,12 @@ interface UndoSnapshot {
   originalIndex: number;
   originalFile: FileInfo;
   categoryId: string;
-  statKey: keyof SessionStats;
+  statKey: SortStatKey;
   label: string;
+  // Pages of this file shown on screen before it was sorted. Undo takes them
+  // back off the total and hands them back to the file, so re-sorting it
+  // counts them again rather than starting from zero.
+  pagesSeen: Set<number>;
 }
 
 interface CategoryConfig {
@@ -165,6 +174,12 @@ function usePlaylistState() {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [sessionStartTime] = useState(() => Date.now());
   const [stats, setStats] = useState<SessionStats>({ opened: 0, skipped: 0, kept: 0, purged: 0, fixed: 0, translated: 0, inquired: 0, unreadable: 0 });
+  const [pageStats, setPageStats] = useState<PageStats>(EMPTY_PAGE_STATS);
+  // Pages shown on screen this session, per file path. A file's pages are
+  // added to pageStats only when it is sorted — so files opened and skipped
+  // never count. Plain ref: it changes on every page turn and nothing renders
+  // from it.
+  const pagesSeenRef = useRef<Map<string, Set<number>>>(new Map());
   const [logEntries, setLogEntries] = useState<LogEntry[]>([]);
   const [categories, setCategories] = useState<CategoryConfig[]>(DEFAULT_CATEGORIES);
   const [sortDestination, setSortDestination] = useState<string | null>(null);
@@ -285,6 +300,21 @@ function usePlaylistState() {
     setStats(prev => ({ ...prev, [key]: prev[key] + 1 }));
   }, []);
 
+  const recordPagesShown = useCallback((path: string, pages: number[]) => {
+    let seen = pagesSeenRef.current.get(path);
+    if (!seen) { seen = new Set(); pagesSeenRef.current.set(path, seen); }
+    for (const p of pages) seen.add(p);
+  }, []);
+
+  // A rename or a repack that renames changes the path the pages are filed
+  // under; carry them over or they'd be lost at sort time.
+  const movePagesSeen = useCallback((oldPath: string, newPath: string) => {
+    const seen = pagesSeenRef.current.get(oldPath);
+    if (!seen || oldPath === newPath) return;
+    pagesSeenRef.current.delete(oldPath);
+    pagesSeenRef.current.set(newPath, seen);
+  }, []);
+
   const clearLog = useCallback(() => { setLogEntries([]); }, []);
 
   const { navigate, jumpTo } = useNavigation({
@@ -301,6 +331,7 @@ function usePlaylistState() {
     if (!window.electronAPI) return;
     const result = await window.electronAPI.renameFile(oldPath, newName);
     if (result.success && result.file) {
+      movePagesSeen(oldPath, result.file.fullPath);
       setFiles(prev => {
         const updated = prev.map(f => f.fullPath === oldPath ? result.file! : f);
         return updated;
@@ -340,7 +371,7 @@ function usePlaylistState() {
       }
 
       // Log and update stats
-      const logMap: Record<string, { color: string; emoji: string; stat: keyof SessionStats; label: string }> = {
+      const logMap: Record<string, { color: string; emoji: string; stat: SortStatKey; label: string }> = {
         keep:       { color: 'text-emerald-400', emoji: '✅', stat: 'kept', label: 'Kept' },
         purge:      { color: 'text-red-400',     emoji: '❌', stat: 'purged', label: 'Purged' },
         fix:        { color: 'text-amber-400',   emoji: '🔧', stat: 'fixed', label: 'To Fix' },
@@ -349,10 +380,13 @@ function usePlaylistState() {
         unreadable: { color: 'text-rose-400',    emoji: '⚠️', stat: 'unreadable', label: 'Unreadable' },
       };
       const info = logMap[categoryId];
+      const pagesSeen = pagesSeenRef.current.get(file.fullPath) ?? new Set<number>();
+      pagesSeenRef.current.delete(file.fullPath);
       if (info) {
         const pos = `[${currentIndexRef.current + 1}/${files.length}]`;
         addLog(`${pos} ${info.label}: ${file.name}${result.isDupe ? ' (dupe)' : ''}`, info.color, info.emoji);
         incrementStat(info.stat);
+        setPageStats(prev => ({ ...prev, [info.stat]: prev[info.stat] + pagesSeen.size }));
       }
       // The sort succeeded but took a degraded path (e.g. purge couldn't use
       // the instant same-drive holding folder) — say so rather than hide it.
@@ -380,6 +414,7 @@ function usePlaylistState() {
           categoryId,
           statKey: info.stat,
           label: info.label,
+          pagesSeen,
         });
       } else {
         setLastUndo(null);
@@ -465,6 +500,8 @@ function usePlaylistState() {
 
       // Reverse the stat increment so totals stay honest.
       setStats(prev => ({ ...prev, [snapshot.statKey]: Math.max(0, prev[snapshot.statKey] - 1) }));
+      setPageStats(prev => ({ ...prev, [snapshot.statKey]: Math.max(0, prev[snapshot.statKey] - snapshot.pagesSeen.size) }));
+      if (snapshot.pagesSeen.size > 0) pagesSeenRef.current.set(restored.fullPath, snapshot.pagesSeen);
       addLog(`↩️ Undone ${snapshot.label}: ${restored.name}`, 'text-zinc-300', '↩️');
       setLastUndo(null);
     } finally {
@@ -748,6 +785,7 @@ function usePlaylistState() {
     // beside their definitions. Every external caller must go through these.
     minLogSessionMinutes, setMinLogSessionMinutes,
     stats, logEntries, sessionStartTime, addLog, incrementStat, clearLog,
+    pageStats, recordPagesShown, movePagesSeen,
     navigate, jumpTo, handleViewerTheme, handleToggleDocked,
   };
 }
@@ -772,6 +810,9 @@ function ViewerWindow() {
   // uncancellable — doubling the memory spike on large archives. Cleared when
   // an unpack fails so re-selecting that file still retries.
   const extractRequestedPathRef = useRef<string | null>(null);
+  // The file whose pages the viewer is showing right now — set only when its
+  // unpack lands, so page reports are never filed under a file still loading.
+  const loadedPathRef = useRef<string | null>(null);
   const filesRef = useRef<FileInfo[]>([]);
   const indexRef = useRef<number>(0);
 
@@ -844,8 +885,9 @@ function ViewerWindow() {
         return;
       }
 
-      if (result.error) { extractRequestedPathRef.current = null; setError(result.error); setImages([]); setImageNames([]); setTopLevelFolder(''); setExtractionId(null); }
+      if (result.error) { extractRequestedPathRef.current = null; loadedPathRef.current = null; setError(result.error); setImages([]); setImageNames([]); setTopLevelFolder(''); setExtractionId(null); }
       else {
+        loadedPathRef.current = filePath;
         setImages(result.images);
         setImageNames(result.imageNames ?? []);
         setTopLevelFolder(result.topLevelFolder ?? '');
@@ -922,7 +964,13 @@ function ViewerWindow() {
       return updated;
     });
     filesRef.current = patch(filesRef.current);
+    ps.movePagesSeen(oldPath, newPath);
   }, []);
+
+  const handlePagesShown = useCallback((pages: number[]) => {
+    const path = loadedPathRef.current;
+    if (path) ps.recordPagesShown(path, pages);
+  }, [ps.recordPagesShown]);
 
   // Mirror Shuffle / Skip-Viewed state into refs so navigateFile can read the
   // LIVE values without taking them as deps. viewedPaths changes on every
@@ -1395,13 +1443,14 @@ function ViewerWindow() {
             startTime: ps.sessionStartTime,
             endTime: Date.now(),
             stats: ps.stats,
+            pages: ps.pageStats,
           } : undefined,
           pendingPurgeHeldPath,
         });
         break;
       }
     }
-  }, [navigateFile, ps.handleSort, ps.isDocked, ps.paneDark, ps.viewerDark, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode, panelWidth, playlistVisible, centerPage, repackMode, images.length, ps.shuffleEnabled, ps.enterComparePickMode, ps.randomizePlaylist, ps.minLogSessionMinutes, ps.lastUndo, ps.handleUndo, ps.immerseEnabled, ps.setImmerseEnabled]);
+  }, [navigateFile, ps.handleSort, ps.isDocked, ps.paneDark, ps.viewerDark, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode, panelWidth, playlistVisible, centerPage, repackMode, images.length, ps.shuffleEnabled, ps.enterComparePickMode, ps.randomizePlaylist, ps.minLogSessionMinutes, ps.lastUndo, ps.handleUndo, ps.immerseEnabled, ps.setImmerseEnabled, ps.pageStats]);
 
   // Mirror the persisted UI settings into the main process on every change.
   // This is an in-memory push (no disk write), so it's cheap even while the
@@ -1579,6 +1628,7 @@ function ViewerWindow() {
                 images={images}
                 extractionId={extractionId ?? '0'}
                 darkMode={darkMode}
+                onPagesShown={handlePagesShown}
                 onNextFile={() => navigateFile('next')}
                 onPrevFile={() => navigateFile('prev')}
                 centerPage={centerPage}

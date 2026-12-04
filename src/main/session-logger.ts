@@ -15,6 +15,17 @@ export interface SessionLogData {
     inquired: number;
     unreadable: number;
   };
+  /** Pages shown on screen for the files sorted into each category. Absent
+   *  from payloads sent before this was added — then the page column is left
+   *  out entirely rather than printed as zeros. */
+  pages?: {
+    kept: number;
+    purged: number;
+    fixed: number;
+    translated: number;
+    inquired: number;
+    unreadable: number;
+  };
 }
 
 /**
@@ -53,20 +64,30 @@ export function saveSessionLog(data: SessionLogData): void {
 
   // Each stat line: 13-char left-padded label, 5-char right-padded count.
   // Lines up nicely in monospace viewers (Notepad, VS Code, etc.).
-  const row = (label: string, value: number) =>
-    `  ${(label + ':').padEnd(13)}${String(value).padStart(5)}`;
+  // With page counts, each row also gets "N pages" in a second column.
+  const { pages } = data;
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one + ' ' : many}`;
+  const row = (label: string, value: number, pageCount?: number) => {
+    const name = `  ${(label + ':').padEnd(13)}`;
+    if (pageCount === undefined) return `${name}${String(value).padStart(5)}`;
+    return `${name}${plural(value, 'file', 'files').padStart(11)}${plural(pageCount, 'page', 'pages').padStart(13)}`;
+  };
+  const totalPages = pages
+    ? pages.kept + pages.purged + pages.fixed + pages.translated + pages.inquired + pages.unreadable
+    : 0;
 
   const entry = [
     '============================================================',
     `[Session: ${dateStr}  ${startStr} -> ${endStr}  (${h}:${m}:${s})]`,
     `Processed ${totalProcessed} files  (Opened: ${stats.opened}, Skipped: ${stats.skipped})`,
+    ...(pages ? [`Pages read: ${totalPages}`] : []),
     '',
-    row('Keep', stats.kept),
-    row('Purge', stats.purged),
-    row('To Fix', stats.fixed),
-    row('Translate', stats.translated),
-    row('Inquire', stats.inquired),
-    row('Unreadable', stats.unreadable),
+    row('Keep', stats.kept, pages?.kept),
+    row('Purge', stats.purged, pages?.purged),
+    row('To Fix', stats.fixed, pages?.fixed),
+    row('Translate', stats.translated, pages?.translated),
+    row('Inquire', stats.inquired, pages?.inquired),
+    row('Unreadable', stats.unreadable, pages?.unreadable),
     '============================================================',
     '',
     '',

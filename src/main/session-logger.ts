@@ -62,15 +62,19 @@ export function saveSessionLog(data: SessionLogData): void {
   const totalProcessed = stats.kept + stats.purged + stats.fixed +
                          stats.translated + stats.inquired + stats.unreadable;
 
-  // Each stat line: 13-char left-padded label, 5-char right-padded count.
-  // Lines up nicely in monospace viewers (Notepad, VS Code, etc.).
-  // With page counts, each row also gets "N pages" in a second column.
-  const { pages } = data;
+  // Each stat line: 13-char label, then the file count; with page counts,
+  // "N files" and "N pages" columns. Lines up in monospace viewers.
+  //
+  // Page counts arrive over IPC untyped. If any is not a whole number, leave
+  // the page column out and SAY so in the entry, rather than print "NaN".
+  const pageKeys = ['kept', 'purged', 'fixed', 'translated', 'inquired', 'unreadable'] as const;
+  const pagesValid = !!data.pages && pageKeys.every(k => Number.isInteger(data.pages![k]) && data.pages![k] >= 0);
+  const pages = pagesValid ? data.pages : undefined;
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one + ' ' : many}`;
   const row = (label: string, value: number, pageCount?: number) => {
     const name = `  ${(label + ':').padEnd(13)}`;
     if (pageCount === undefined) return `${name}${String(value).padStart(5)}`;
-    return `${name}${plural(value, 'file', 'files').padStart(11)}${plural(pageCount, 'page', 'pages').padStart(13)}`;
+    return `${name}${plural(value, 'file', 'files').padStart(11)}${plural(pageCount, 'page', 'pages').padStart(13)}`.trimEnd();
   };
   const totalPages = pages
     ? pages.kept + pages.purged + pages.fixed + pages.translated + pages.inquired + pages.unreadable
@@ -81,6 +85,7 @@ export function saveSessionLog(data: SessionLogData): void {
     `[Session: ${dateStr}  ${startStr} -> ${endStr}  (${h}:${m}:${s})]`,
     `Processed ${totalProcessed} files  (Opened: ${stats.opened}, Skipped: ${stats.skipped})`,
     ...(pages ? [`Pages read: ${totalPages}`] : []),
+    ...(data.pages && !pagesValid ? ['Pages read: (not recorded — the page counts received were invalid)'] : []),
     '',
     row('Keep', stats.kept, pages?.kept),
     row('Purge', stats.purged, pages?.purged),

@@ -1039,8 +1039,22 @@ app.whenReady().then(() => {
         try { fs.unlinkSync(partPathNs); } catch {}
         throw copyErr;
       }
-      fs.unlinkSync(path.toNamespacedPath(originalPath));
-      fs.renameSync(partPathNs, path.toNamespacedPath(finalPath));
+      try {
+        fs.unlinkSync(path.toNamespacedPath(originalPath));
+      } catch (unlinkErr: any) {
+        // Original still in place (e.g. open in another program): drop the
+        // .part so no stray full-size copy is left beside it.
+        try { fs.unlinkSync(partPathNs); } catch {}
+        try { fs.unlinkSync(tempCbz); } catch {}
+        throw new Error(`Couldn't replace the file — it may be open in another program. Nothing was changed. (${unlinkErr?.message ?? unlinkErr})`);
+      }
+      try {
+        fs.renameSync(partPathNs, path.toNamespacedPath(finalPath));
+      } catch (renameErr: any) {
+        // The original is already gone; the finished file is the .part.
+        // Say exactly where it is rather than a bare EPERM.
+        throw new Error(`The new file was written but could not be renamed into place. It is safe at "${finalPath}.part" — rename it to "${path.basename(finalPath)}". (${renameErr?.message ?? renameErr})`);
+      }
       try { fs.unlinkSync(tempCbz); } catch {}
     } finally {
       // Staging folder is removed whether the rebuild worked or not.
@@ -1132,6 +1146,9 @@ app.whenReady().then(() => {
   ipcMain.handle('cbz:delete-pages', async (_event, filePath: string, slot: string, deleteIndices: number[]) => {
     try {
       if (!hasSlot(slot)) throw new Error('The open file is no longer loaded — reopen it and try again');
+      // The file may have been sorted, renamed or recycled since the page was
+      // chosen. Rebuilding against a missing path would leave a stray .part.
+      if (!fs.existsSync(path.toNamespacedPath(filePath))) throw new Error('The file is no longer where it was (sorted, renamed or moved?) — nothing was changed');
       const sources = getSlotSources(slot) ?? [];
       const names = getSlotNames(slot) ?? [];
       const drop = new Set(deleteIndices.filter(i => Number.isInteger(i) && i >= 0 && i < sources.length));

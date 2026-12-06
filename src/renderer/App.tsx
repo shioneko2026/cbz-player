@@ -355,7 +355,7 @@ function usePlaylistState() {
   const refuseIfBusy = useCallback((path: string): boolean => {
     const busy = busyFileRef.current;
     if (!busy || busy.toLowerCase() !== path.toLowerCase()) return false;
-    const name = path.split(/[\/]/).pop() ?? path;
+    const name = path.split(/[\\/]/).pop() ?? path;
     addLog(`Wait a moment — a page is still being deleted from ${name}`, 'text-amber-400', '⚠️');
     return true;
   }, [addLog]);
@@ -1409,6 +1409,15 @@ function ViewerWindow() {
   const performDeletePages = useCallback(async (ctx: DeleteContext, indices: number[]) => {
     if (deletingPageRef.current || !window.electronAPI) return;
     if (indices.length >= ctx.totalPages) { showNotice("Can't delete every page — a file needs at least one page left"); return; }
+    // A sort may be moving this very file, or the detached playlist may have
+    // moved on while the Left/Right box was open. Rewriting a file that is
+    // gone or leaving would strand a copy, so only act on the file on screen.
+    if (ps.isProcessing) { showNotice('Still sorting — try again in a moment'); return; }
+    const onScreen = filesRef.current[indexRef.current];
+    if (!onScreen || onScreen.fullPath !== ctx.path || loadedPathRef.current !== ctx.path) {
+      showNotice('That file is no longer on screen — nothing was deleted');
+      return;
+    }
     deletingPageRef.current = true;
     setDeletingPage(true);
     ps.setBusyFile(ctx.path);
@@ -1419,7 +1428,12 @@ function ViewerWindow() {
       const result = await window.electronAPI.deletePages(ctx.path, ctx.slot, sorted);
       if (!result?.success) {
         ps.addLog(`Couldn't delete ${label} of ${name} — ${result?.error ?? 'unknown error'}`, 'text-red-400', '❌');
-        alert(`Couldn't delete ${label}: ${result?.error ?? 'unknown error'}\n\nThe file was not changed.`);
+        // Only add "not changed" when main hasn't already said what state the
+        // file is in — a failed final rename leaves it as <name>.part, and
+        // telling the user it "was not changed" then would be false.
+        const err = result?.error ?? 'unknown error';
+        const saysState = /\.part|changed/i.test(err);
+        alert(`Couldn't delete ${label}: ${err}${saysState ? '' : '\n\nThe file was not changed.'}`);
         return;
       }
       ps.remapPagesAfterDelete(ctx.path, sorted);
@@ -1439,7 +1453,7 @@ function ViewerWindow() {
       deletingPageRef.current = false;
       setDeletingPage(false);
     }
-  }, [doExtract, showNotice, ps.addLog, ps.remapPagesAfterDelete, ps.setBusyFile]);
+  }, [doExtract, showNotice, ps.addLog, ps.remapPagesAfterDelete, ps.setBusyFile, ps.isProcessing]);
 
   const requestDeletePage = useCallback(() => {
     if (repackMode || ps.compareMode || ps.comparePickMode || ps.comparePickTwoMode) {
@@ -1473,6 +1487,11 @@ function ViewerWindow() {
     performDeletePages(p, indices);
   }, [deletePrompt, performDeletePages]);
   const cancelDeletePrompt = useCallback(() => setDeletePrompt(null), []);
+  // The saved spot is for the ONE reload right after a delete. This effect
+  // runs after the reloaded viewer has mounted (and read it), so clear it —
+  // otherwise leaving Compare/Repack, which remounts the viewer, would jump
+  // back to that old spot.
+  useEffect(() => { setViewRestore(prev => (prev ? null : prev)); }, [extractKey]);
 
   const handleAction = useCallback((action: HotkeyAction) => {
     const viewer = (window as any).__cbzViewer;

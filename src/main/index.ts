@@ -1324,12 +1324,21 @@ app.whenReady().then(() => {
       if (!r.ok) logProblems.push(`Session log: ${r.error}`);
     }
     if (logProblems.length > 0) {
-      dialog.showMessageBoxSync({
-        type: 'warning',
+      // Clear everything that sits above normal windows first — Immerse's
+      // black covers and an always-on-top playlist — or the box opens
+      // underneath them and the quit looks frozen (review, 2026-12-06).
+      destroyAllBlackouts();
+      const pw = getPlaylistWindow();
+      if (pw && !pw.isDestroyed()) pw.setAlwaysOnTop(false);
+      const vw = getViewerWindow();
+      const boxOptions = {
+        type: 'warning' as const,
         title: 'CBZ Player',
         message: "This session's log could not be saved",
         detail: logProblems.join('\n\n'),
-      });
+      };
+      if (vw && !vw.isDestroyed()) { vw.focus(); dialog.showMessageBoxSync(vw, boxOptions); }
+      else dialog.showMessageBoxSync(boxOptions);
     }
     // Graduate any held purge file into the real Recycle Bin before quitting
     // so the user can still recover it from Windows after the app exits. We

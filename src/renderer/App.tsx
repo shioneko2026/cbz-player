@@ -481,7 +481,8 @@ function usePlaylistState() {
       if (activeComicRef.current?.path === file.fullPath) activeComicRef.current = null;
       const prevHeld = pendingReadingRef.current;
       pendingReadingRef.current = null;
-      if (prevHeld) {
+      // Logging switched off since that sort: drop the held line, don't write it.
+      if (prevHeld && writeLogsEnabled) {
         window.electronAPI.appendReadingLine(prevHeld.sortDestination, prevHeld.line).then(r => {
           if (!r?.ok) addLog(`Couldn't write the reading log for ${prevHeld.line.fileName} — ${r?.error ?? 'unknown error'}`, 'text-red-400', '❌');
         });
@@ -1682,7 +1683,8 @@ function ViewerWindow() {
           } : undefined,
           pendingPurgeHeldPath,
           // Held because it was still undoable; main writes it before quitting.
-          pendingReadingLine: ps.takePendingReadingLine(),
+          // Taken either way (so it is forgotten), sent only if logging is on.
+          pendingReadingLine: ((held) => ps.writeLogsEnabled ? held : undefined)(ps.takePendingReadingLine()),
         });
         break;
       }

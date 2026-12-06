@@ -34,6 +34,7 @@ declare global {
       cleanupCbz: (slot?: string) => Promise<void>;
       onExtractionProgress: (callback: (progress: { percent: number; status: string; slot?: string }) => void) => void;
       repackCbz: (originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) => Promise<{ success: boolean; error?: string; newPath?: string }>;
+      appendReadingLine: (sortDestination: string, line: unknown) => Promise<{ ok: boolean; error?: string }>;
       deletePages: (filePath: string, slot: string, deleteIndices: number[]) => Promise<{ success: boolean; error?: string; pagesLeft?: number; backedUp?: boolean }>;
       loadSettings: () => Promise<any>;
       saveSettings: (settings: any) => Promise<{ success: boolean }>;
@@ -133,6 +134,8 @@ interface SessionStats {
 type SortStatKey = 'kept' | 'purged' | 'fixed' | 'translated' | 'inquired' | 'unreadable';
 type PageStats = Record<SortStatKey, number>;
 const EMPTY_PAGE_STATS: PageStats = { kept: 0, purged: 0, fixed: 0, translated: 0, inquired: 0, unreadable: 0 };
+// Decision names in the monthly reading log — spelled as the session log's rows.
+const READING_LOG_LABEL: Record<SortStatKey, string> = { kept: 'Keep', purged: 'Purge', fixed: 'To Fix', translated: 'Translate', inquired: 'Inquire', unreadable: 'Unreadable' };
 
 // Snapshot of the most recent move-style sort, so Ctrl+Z (or the Undo button)
 // can reverse it. Single-level — overwritten on each sort, cleared on undo,
@@ -308,13 +311,55 @@ function usePlaylistState() {
     for (const p of pages) seen.add(p);
   }, []);
 
+  // ─── Per-comic reading log (monthly "Reading yyyy-mm.txt") ─────────────────
+  // For each file: its total pages (set when its unpack lands) and the time
+  // it has been the file on screen. Time runs from when the file is shown
+  // until another file is shown or it is sorted — breaks included, which the
+  // log file's header says. Refs only: nothing renders from these.
+  const pageTotalsRef = useRef<Map<string, number>>(new Map());
+  const timeOnRef = useRef<Map<string, number>>(new Map());
+  const activeComicRef = useRef<{ path: string; since: number } | null>(null);
+  // The latest sort's line is HELD until the next sort (or quit): it is the
+  // only sort Undo can still reverse, and an undone sort must leave no line.
+  type PendingReading = { sortDestination: string; path: string; line: { sortedAt: number; decision: string; pagesRead: number; totalPages: number; msOnComic: number; fileName: string } };
+  const pendingReadingRef = useRef<PendingReading | null>(null);
+
+  const timeOnSoFar = (path: string): number => {
+    const a = activeComicRef.current;
+    return (timeOnRef.current.get(path) ?? 0) + (a && a.path === path ? Date.now() - a.since : 0);
+  };
+
+  /** A file's pages just landed on screen (new file, or the same file reloaded). */
+  const markFileShown = useCallback((path: string, totalPages: number) => {
+    pageTotalsRef.current.set(path, totalPages);
+    const a = activeComicRef.current;
+    if (a && a.path === path) return; // reload of the same file: keep the clock running
+    if (a) timeOnRef.current.set(a.path, (timeOnRef.current.get(a.path) ?? 0) + (Date.now() - a.since));
+    activeComicRef.current = { path, since: Date.now() };
+  }, []);
+
+  /** Hand the held line to the quit payload (and forget it). */
+  const takePendingReadingLine = useCallback(() => {
+    const p = pendingReadingRef.current;
+    pendingReadingRef.current = null;
+    return p ? { sortDestination: p.sortDestination, line: p.line } : undefined;
+  }, []);
+
   // A rename or a repack that renames changes the path the pages are filed
-  // under; carry them over or they'd be lost at sort time.
+  // under; carry them over or they'd be lost at sort time. Same for the
+  // reading-log page total and time on screen.
   const movePagesSeen = useCallback((oldPath: string, newPath: string) => {
+    if (oldPath === newPath) return;
     const seen = pagesSeenRef.current.get(oldPath);
-    if (!seen || oldPath === newPath) return;
-    pagesSeenRef.current.delete(oldPath);
-    pagesSeenRef.current.set(newPath, seen);
+    if (seen) {
+      pagesSeenRef.current.delete(oldPath);
+      pagesSeenRef.current.set(newPath, seen);
+    }
+    const total = pageTotalsRef.current.get(oldPath);
+    if (total !== undefined) { pageTotalsRef.current.delete(oldPath); pageTotalsRef.current.set(newPath, total); }
+    const t = timeOnRef.current.get(oldPath);
+    if (t !== undefined) { timeOnRef.current.delete(oldPath); timeOnRef.current.set(newPath, t); }
+    if (activeComicRef.current?.path === oldPath) activeComicRef.current = { ...activeComicRef.current, path: newPath };
   }, []);
 
   // Pages were deleted from a file: later pages move down to fill the gap, so
@@ -427,6 +472,37 @@ function usePlaylistState() {
       // the instant same-drive holding folder) — say so rather than hide it.
       if (result.warning) addLog(result.warning, 'text-amber-400', '⚠️');
 
+      // Reading log: write the previous sort's held line (it can no longer be
+      // undone), then hold this one. Only when "write logs" is on.
+      const msOnComic = timeOnSoFar(file.fullPath);
+      const totalPages = pageTotalsRef.current.get(file.fullPath) ?? 0;
+      timeOnRef.current.delete(file.fullPath);
+      pageTotalsRef.current.delete(file.fullPath);
+      if (activeComicRef.current?.path === file.fullPath) activeComicRef.current = null;
+      const prevHeld = pendingReadingRef.current;
+      pendingReadingRef.current = null;
+      if (prevHeld) {
+        window.electronAPI.appendReadingLine(prevHeld.sortDestination, prevHeld.line).then(r => {
+          if (!r?.ok) addLog(`Couldn't write the reading log for ${prevHeld.line.fileName} — ${r?.error ?? 'unknown error'}`, 'text-red-400', '❌');
+        });
+      }
+      if (writeLogsEnabled && info) {
+        pendingReadingRef.current = {
+          sortDestination,
+          path: file.fullPath,
+          line: {
+            sortedAt: Date.now(),
+            decision: READING_LOG_LABEL[info.stat],
+            // Deleted-but-read pages are kept in the seen set, so cap at the
+            // current total to keep "read/total" sensible.
+            pagesRead: totalPages > 0 ? Math.min(pagesSeen.size, totalPages) : pagesSeen.size,
+            totalPages,
+            msOnComic,
+            fileName: file.name,
+          },
+        };
+      }
+
       // Single-level undo: setting a new snapshot loses the previous one.
       // If the previous one was a purge (file lives in the holding folder),
       // graduate it to the real Windows Recycle Bin first so the user can
@@ -500,7 +576,7 @@ function usePlaylistState() {
     // Shuffle / Skip-Viewed / viewedPaths are read from refs above, NOT deps —
     // see the ref-mirror comment near currentIndexRef. resetViewed is a stable
     // useCallback([]) identity so it costs nothing here.
-  }, [files, sortDestination, isProcessing, lastUndo, resetViewed, refuseIfBusy]);
+  }, [files, sortDestination, isProcessing, lastUndo, resetViewed, refuseIfBusy, writeLogsEnabled]);
 
   // Reverse the most recent move-style sort. Moves the file from its sort
   // destination back to its original folder, re-inserts it into the playlist
@@ -537,6 +613,15 @@ function usePlaylistState() {
       setStats(prev => ({ ...prev, [snapshot.statKey]: Math.max(0, prev[snapshot.statKey] - 1) }));
       setPageStats(prev => ({ ...prev, [snapshot.statKey]: Math.max(0, prev[snapshot.statKey] - snapshot.pagesSeen.size) }));
       if (snapshot.pagesSeen.size > 0) pagesSeenRef.current.set(restored.fullPath, snapshot.pagesSeen);
+      // Undone sort: its held reading-log line is dropped (never written), and
+      // the time already spent on the comic is handed back so a later sort
+      // of it logs the whole time.
+      const held = pendingReadingRef.current;
+      if (held && held.path === snapshot.originalPath) {
+        pendingReadingRef.current = null;
+        timeOnRef.current.set(restored.fullPath, held.line.msOnComic);
+        if (held.line.totalPages > 0) pageTotalsRef.current.set(restored.fullPath, held.line.totalPages);
+      }
       addLog(`↩️ Undone ${snapshot.label}: ${restored.name}`, 'text-zinc-300', '↩️');
       setLastUndo(null);
     } finally {
@@ -822,6 +907,7 @@ function usePlaylistState() {
     minLogSessionMinutes, setMinLogSessionMinutes,
     stats, logEntries, sessionStartTime, addLog, incrementStat, clearLog,
     pageStats, recordPagesShown, movePagesSeen, remapPagesAfterDelete, setBusyFile,
+    markFileShown, takePendingReadingLine,
     navigate, jumpTo, handleViewerTheme, handleToggleDocked,
   };
 }
@@ -942,6 +1028,7 @@ function ViewerWindow() {
       if (result.error) { extractRequestedPathRef.current = null; loadedPathRef.current = null; setError(result.error); setImages([]); setImageNames([]); setTopLevelFolder(''); setExtractionId(null); }
       else {
         loadedPathRef.current = filePath;
+        ps.markFileShown(filePath, result.images.length);
         setImages(result.images);
         setImageNames(result.imageNames ?? []);
         setTopLevelFolder(result.topLevelFolder ?? '');
@@ -1594,6 +1681,8 @@ function ViewerWindow() {
             pages: ps.pageStats,
           } : undefined,
           pendingPurgeHeldPath,
+          // Held because it was still undoable; main writes it before quitting.
+          pendingReadingLine: ps.takePendingReadingLine(),
         });
         break;
       }

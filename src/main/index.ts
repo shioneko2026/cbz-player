@@ -9,7 +9,7 @@ import { scanForCbzFiles, getFileInfoFromPaths, detectSortDestination, ensureSor
 import { loadConfig, saveConfig } from './config-store';
 import { extractCbz, cleanupTemp, cleanupSlot, resolveImage, getSlotSources, getSlotNames, getSlotTopLevelFolder, hasSlot, getSlotDebugInfo, type ImageSource } from './cbz-extractor';
 import { requestThumb, cancelThumb, clearCache as clearThumbCache, getCacheStats as getThumbCacheStats, getCacheDir as getThumbCacheDir, initThumbCache, setRendererConverter } from './thumbnail-service';
-import { saveSessionLog } from './session-logger';
+import { saveSessionLog, appendReadingLine, type ReadingLine } from './session-logger';
 
 // Track which window type each webContents ID maps to
 const windowTypeMap = new Map<number, 'viewer' | 'playlist'>();
@@ -1295,17 +1295,41 @@ app.whenReady().then(() => {
     return vw && !vw.isDestroyed() ? vw.isFullScreen() : false;
   });
 
+  // ─── Reading log: one line per sorted comic ──────────────────────────────
+  ipcMain.handle('log:reading-line', (_event, sortDestination: string, line: ReadingLine) => appendReadingLine(sortDestination, line));
+
   // ─── App Quit ──────────────────────────────────────────────────────────────
   ipcMain.on('app:quit', async (_event, uiState?: any) => {
     // Fold the quit payload into the cache FIRST. app.quit() below closes the
     // windows, which fires the close handlers and saves again — without this,
     // that second save would write the older cached values back over the fresh
     // ones we just received.
-    if (uiState && typeof uiState === 'object') latestUiState = { ...latestUiState, ...uiState };
-    saveWindowState(uiState);
-    // Save session log if stats were provided
+    // The two log payloads are one-shot data for this quit, not settings: keep
+    // them out of the config file (sessionLog used to land there).
+    const { sessionLog: _sl, pendingReadingLine: _prl, ...settingsState } = (uiState && typeof uiState === 'object') ? uiState : {};
+    if (uiState && typeof uiState === 'object') latestUiState = { ...latestUiState, ...settingsState };
+    saveWindowState(settingsState);
+    // Write the logs: the last sorted comic's reading line (held back until
+    // now because it was still undoable) and the session summary. A failed
+    // write is SHOWN before the app closes — a silently missing session
+    // would be an invisible hole in the user's monthly analysis.
+    const logProblems: string[] = [];
+    const pending = uiState?.pendingReadingLine as { sortDestination: string; line: ReadingLine } | undefined;
+    if (pending) {
+      const r = appendReadingLine(pending.sortDestination, pending.line);
+      if (!r.ok) logProblems.push(`Reading log (${pending.line?.fileName ?? 'last comic'}): ${r.error}`);
+    }
     if (uiState?.sessionLog) {
-      saveSessionLog(uiState.sessionLog);
+      const r = saveSessionLog(uiState.sessionLog);
+      if (!r.ok) logProblems.push(`Session log: ${r.error}`);
+    }
+    if (logProblems.length > 0) {
+      dialog.showMessageBoxSync({
+        type: 'warning',
+        title: 'CBZ Player',
+        message: "This session's log could not be saved",
+        detail: logProblems.join('\n\n'),
+      });
     }
     // Graduate any held purge file into the real Recycle Bin before quitting
     // so the user can still recover it from Windows after the app exits. We

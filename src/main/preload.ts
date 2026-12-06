@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cleanupCbz: (slot?: string) => ipcRenderer.invoke('cbz:cleanup', slot),
   repackCbz: (originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) =>
     ipcRenderer.invoke('cbz:repack', originalPath, slot, keepIndices, renames, folderName, newFileName),
+  appendReadingLine: (sortDestination: string, line: unknown) =>
+    ipcRenderer.invoke('log:reading-line', sortDestination, line),
   deletePages: (filePath: string, slot: string, deleteIndices: number[]) =>
     ipcRenderer.invoke('cbz:delete-pages', filePath, slot, deleteIndices),
   onExtractionProgress: (callback: (progress: { percent: number; status: string; slot?: string }) => void) => {

@@ -15,6 +15,8 @@ export type HotkeyAction =
   | 'rename' | 'escape'
   // Mode switches + playlist operations (session 9)
   | 'enter-compare' | 'enter-repack'
+  // Delete the page(s) on screen from the open file (viewer only)
+  | 'delete-page'
   | 'toggle-shuffle' | 'randomize-playlist'
   // Reverse the most recent move-style sort
   | 'undo';
@@ -45,6 +47,7 @@ export function useHotkeys({ onAction, includePageNav = false, disabled = false 
       switch (key.toLowerCase()) {
         case 'c': e.preventDefault(); onAction('enter-compare'); return;
         case 'r': e.preventDefault(); onAction('enter-repack'); return;
+        case 'x': e.preventDefault(); onAction('delete-page'); return;
       }
       return;
     }

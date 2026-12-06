@@ -62,6 +62,7 @@ export function getShortcutGroups(categories: CategoryLike[]): ShortcutGroup[] {
     ['Modes', [
       ['Ctrl+Shift+C', 'Enter compare mode (pick with current)'],
       ['Ctrl+Shift+R', 'Enter repack mode'],
+      ['Ctrl+Shift+X', 'Delete the page on screen from the file (two pages: asks Left / Right / Both)'],
       ['Ctrl+I', 'Toggle Immerse (docked mode only)'],
       ['Escape', 'Exit current mode / cancel action'],
     ]],

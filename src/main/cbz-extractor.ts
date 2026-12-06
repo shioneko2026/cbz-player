@@ -309,6 +309,12 @@ export function getSlotNames(slot: string): string[] | null {
   return data ? data.names : null;
 }
 
+/** The single folder every page sits in inside the archive ('' if none), or null if no slot. */
+export function getSlotTopLevelFolder(slot: string): string | null {
+  const data = slotData.get(slot);
+  return data ? data.topLevelFolder : null;
+}
+
 /** Presence check — used by the repack handler in place of the old getSlotDir. */
 export function hasSlot(slot: string): boolean {
   return slotData.has(slot);

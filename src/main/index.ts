@@ -7,12 +7,15 @@ import sevenBin from '7zip-bin';
 import { createViewerWindow, createPlaylistWindow, getViewerWindow, getPlaylistWindow, getWindowBounds, sendToAll, setImmerseEnabled, destroyAllBlackouts } from './window-manager';
 import { scanForCbzFiles, getFileInfoFromPaths, detectSortDestination, ensureSortFolders, sortFile, unsortFile, moveToHolding, cleanupHoldingSubfolder, listStrandedHoldingFiles, HOLDING_DIR_NAME, renameFile, resolveCategoryBasePath, DEFAULT_CATEGORIES, SUPPORTED_ARCHIVE_EXTS } from './file-operations';
 import { loadConfig, saveConfig } from './config-store';
-import { extractCbz, cleanupTemp, cleanupSlot, resolveImage, getSlotSources, getSlotNames, hasSlot, getSlotDebugInfo, type ImageSource } from './cbz-extractor';
+import { extractCbz, cleanupTemp, cleanupSlot, resolveImage, getSlotSources, getSlotNames, getSlotTopLevelFolder, hasSlot, getSlotDebugInfo, type ImageSource } from './cbz-extractor';
 import { requestThumb, cancelThumb, clearCache as clearThumbCache, getCacheStats as getThumbCacheStats, getCacheDir as getThumbCacheDir, initThumbCache, setRendererConverter } from './thumbnail-service';
 import { saveSessionLog } from './session-logger';
 
 // Track which window type each webContents ID maps to
 const windowTypeMap = new Map<number, 'viewer' | 'playlist'>();
+// Files (lower-cased paths) that already got their one backup from a page
+// delete this app session — see the cbz:delete-pages handler.
+const pageDeleteBackedUp = new Set<string>();
 
 // Inline C# that calls Windows' IFileOperation directly to send a file to the
 // Recycle Bin. Used as the long-path fallback in trashWithFallback because:
@@ -938,6 +941,113 @@ app.whenReady().then(() => {
     }
   });
 
+  // ─── Shared archive rebuild (Repack + Delete page) ─────────────────────────
+  // Writes the given pages into a fresh CBZ at finalPath, replacing
+  // originalPath. With backup=true the original is first copied into a
+  // "[Repack Backup]" folder beside it. Throws on any failure; the original
+  // file is untouched unless every earlier step succeeded.
+  const rebuildArchive = async (
+    originalPath: string,
+    finalPath: string,
+    imagesToWrite: { source: ImageSource; destName: string }[],
+    sanitizedFolder: string,
+    backup: boolean,
+  ): Promise<void> => {
+    // Two pages with the same name (e.g. 01.jpg in two sub-folders) would
+    // overwrite each other in the flat staging folder and a page would vanish
+    // without a word. Refuse instead.
+    {
+      const seen = new Map<string, number>();
+      for (const { destName } of imagesToWrite) {
+        const k = destName.toLowerCase();
+        seen.set(k, (seen.get(k) ?? 0) + 1);
+      }
+      const dupes = [...seen.entries()].filter(([, n]) => n > 1).map(([k]) => k);
+      if (dupes.length > 0) {
+        throw new Error(`Two or more pages share the name "${dupes[0]}" (they sit in different folders inside the file). Rewriting would lose one of them, so nothing was changed.`);
+      }
+    }
+
+    // Create a short-path staging dir for the new CBZ contents. Kept short
+    // on purpose so 7za's wildcard expansion doesn't trip MAX_PATH when the
+    // user picks a long folder name.
+    const repackDir = path.join(os.tmpdir(), `cbz-rep-${Date.now().toString(36)}`);
+    fs.mkdirSync(repackDir, { recursive: true });
+    try {
+      const contentDir = sanitizedFolder ? path.join(repackDir, sanitizedFolder) : repackDir;
+      if (sanitizedFolder) fs.mkdirSync(contentDir, { recursive: true });
+
+      for (const { source, destName } of imagesToWrite) {
+        const destPath = path.toNamespacedPath(path.join(contentDir, destName));
+        if ('memory' in source) {
+          fs.writeFileSync(destPath, source.memory);
+        } else {
+          fs.copyFileSync(path.toNamespacedPath(source.disk), destPath);
+        }
+      }
+
+      // Create new CBZ using 7z at a SHORT temp location so 7za never sees
+      // the user's possibly-long original path. We move it into place afterwards.
+      const tempCbz = path.join(os.tmpdir(), `cbz-out-${Date.now().toString(36)}.cbz`);
+      // If nested in a folder, zip the folder itself (preserves folder entry);
+      // otherwise zip the staging contents flat.
+      const sourceArg = sanitizedFolder
+        ? path.join(repackDir, sanitizedFolder)
+        : repackDir + path.sep + '*';
+      await new Promise<void>((resolve, reject) => {
+        execFile(sevenBin.path7za, ['a', '-tzip', tempCbz, sourceArg], {
+          timeout: 60000, maxBuffer: 10 * 1024 * 1024,
+        }, (err: any, _stdout: string, stderr: string) => {
+          if (err) reject(new Error(stderr?.trim() || err.message));
+          else resolve();
+        });
+      });
+
+      // Verify the temp CBZ is valid (not empty). tempCbz is short, plain stat OK.
+      const tempStat = fs.statSync(tempCbz);
+      if (tempStat.size < 100) {
+        try { fs.unlinkSync(tempCbz); } catch {}
+        throw new Error('Repack produced an empty archive — files may not have been found');
+      }
+
+      if (backup) {
+        // Backup original to [Repack Backup] folder before replacing. Every path
+        // that touches the user's long filename goes through toNamespacedPath so
+        // Node's fs bypasses MAX_PATH on Windows.
+        const backupDir = path.join(path.dirname(originalPath), '[Repack Backup]');
+        const backupDirNs = path.toNamespacedPath(backupDir);
+        if (!fs.existsSync(backupDirNs)) fs.mkdirSync(backupDirNs, { recursive: true });
+        const backupPath = path.join(backupDir, path.basename(originalPath));
+        const backupPathNs = path.toNamespacedPath(backupPath);
+        const finalBackupPath = fs.existsSync(backupPathNs)
+          ? path.join(backupDir, `${path.basename(originalPath, path.extname(originalPath))}_${Date.now()}${path.extname(originalPath)}`)
+          : backupPath;
+        fs.copyFileSync(path.toNamespacedPath(originalPath), path.toNamespacedPath(finalBackupPath));
+      }
+
+      // Replace. tempCbz lives on the system tmpdir (likely C:\) while
+      // finalPath may be on another drive, so first COPY it next to the
+      // target as a ".part" file — if that copy fails the original is still
+      // whole. Only then remove the original and rename the .part into place
+      // (same folder, so the rename can't fail with EXDEV). Removing the
+      // original before the rename also lets case-only renames work on
+      // Windows (e.g. foo.cbz → Foo.cbz).
+      const partPathNs = path.toNamespacedPath(finalPath + '.part');
+      try {
+        fs.copyFileSync(tempCbz, partPathNs);
+      } catch (copyErr) {
+        try { fs.unlinkSync(partPathNs); } catch {}
+        throw copyErr;
+      }
+      fs.unlinkSync(path.toNamespacedPath(originalPath));
+      fs.renameSync(partPathNs, path.toNamespacedPath(finalPath));
+      try { fs.unlinkSync(tempCbz); } catch {}
+    } finally {
+      // Staging folder is removed whether the rebuild worked or not.
+      try { fs.rmSync(repackDir, { recursive: true, force: true }); } catch {}
+    }
+  };
+
   // ─── Repack CBZ ─────────────────────────────────────────────────────────────
   ipcMain.handle('cbz:repack', async (_event, originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) => {
     try {
@@ -1005,74 +1115,41 @@ app.whenReady().then(() => {
         throw new Error(`A file named "${finalFileName}" already exists in this folder`);
       }
 
-      // Create a short-path staging dir for the new CBZ contents. Kept short
-      // on purpose so 7za's wildcard expansion doesn't trip MAX_PATH when the
-      // user picks a long folder name.
-      const repackDir = path.join(os.tmpdir(), `cbz-rep-${Date.now().toString(36)}`);
-      fs.mkdirSync(repackDir, { recursive: true });
-      const contentDir = sanitizedFolder ? path.join(repackDir, sanitizedFolder) : repackDir;
-      if (sanitizedFolder) fs.mkdirSync(contentDir, { recursive: true });
-
-      for (const { source, destName } of imagesToWrite) {
-        const destPath = path.toNamespacedPath(path.join(contentDir, destName));
-        if ('memory' in source) {
-          fs.writeFileSync(destPath, source.memory);
-        } else {
-          fs.copyFileSync(path.toNamespacedPath(source.disk), destPath);
-        }
-      }
-
-      // Create new CBZ using 7z at a SHORT temp location so 7za never sees
-      // the user's possibly-long original path. We move it into place afterwards.
-      const tempCbz = path.join(os.tmpdir(), `cbz-out-${Date.now().toString(36)}.cbz`);
-      // If nested in a folder, zip the folder itself (preserves folder entry);
-      // otherwise zip the staging contents flat.
-      const sourceArg = sanitizedFolder
-        ? path.join(repackDir, sanitizedFolder)
-        : repackDir + path.sep + '*';
-      await new Promise<void>((resolve, reject) => {
-        execFile(sevenBin.path7za, ['a', '-tzip', tempCbz, sourceArg], {
-          timeout: 60000, maxBuffer: 10 * 1024 * 1024,
-        }, (err: any, _stdout: string, stderr: string) => {
-          if (err) reject(new Error(stderr?.trim() || err.message));
-          else resolve();
-        });
-      });
-
-      // Verify the temp CBZ is valid (not empty). tempCbz is short, plain stat OK.
-      const tempStat = fs.statSync(tempCbz);
-      if (tempStat.size < 100) {
-        try { fs.unlinkSync(tempCbz); } catch {}
-        throw new Error('Repack produced an empty archive — files may not have been found');
-      }
-
-      // Backup original to [Repack Backup] folder before replacing. Every path
-      // that touches the user's long filename goes through toNamespacedPath so
-      // Node's fs bypasses MAX_PATH on Windows. (originalDir declared above.)
-      const backupDir = path.join(originalDir, '[Repack Backup]');
-      const backupDirNs = path.toNamespacedPath(backupDir);
-      if (!fs.existsSync(backupDirNs)) fs.mkdirSync(backupDirNs, { recursive: true });
-      const backupPath = path.join(backupDir, path.basename(originalPath));
-      const backupPathNs = path.toNamespacedPath(backupPath);
-      const finalBackupPath = fs.existsSync(backupPathNs)
-        ? path.join(backupDir, `${path.basename(originalPath, path.extname(originalPath))}_${Date.now()}${path.extname(originalPath)}`)
-        : backupPath;
-      fs.copyFileSync(path.toNamespacedPath(originalPath), path.toNamespacedPath(finalBackupPath));
-
-      // Replace. Use copy+unlink (not rename) because tempCbz lives on the
-      // system tmpdir (likely C:\) while finalPath may be on a different drive
-      // — rename across filesystems fails with EXDEV. Unlinking the original
-      // first also lets case-only renames work on Windows (e.g. foo.cbz → Foo.cbz).
-      fs.unlinkSync(path.toNamespacedPath(originalPath));
-      fs.copyFileSync(tempCbz, path.toNamespacedPath(finalPath));
-      try { fs.unlinkSync(tempCbz); } catch {}
-
-      // Cleanup
-      try { fs.rmSync(repackDir, { recursive: true, force: true }); } catch {}
+      await rebuildArchive(originalPath, finalPath, imagesToWrite, sanitizedFolder, true);
 
       return { success: true, pagesKept: imagesToWrite.length, newPath: finalPath };
     } catch (err: any) {
       return { success: false, error: err.message ?? 'Repack failed' };
+    }
+  });
+
+  // ─── Delete page(s) from the open CBZ (Ctrl+Shift+X) ───────────────────────
+  // Rebuilds the file without the given pages, exactly the way Repack does
+  // (same page names, same inner folder). Backup rule (user's choice,
+  // 2026-12-05): only the FIRST delete on a file in this app session saves a
+  // copy to "[Repack Backup]" — that copy is the untouched original, and later
+  // deletes on the same file add no more copies.
+  ipcMain.handle('cbz:delete-pages', async (_event, filePath: string, slot: string, deleteIndices: number[]) => {
+    try {
+      if (!hasSlot(slot)) throw new Error('The open file is no longer loaded — reopen it and try again');
+      const sources = getSlotSources(slot) ?? [];
+      const names = getSlotNames(slot) ?? [];
+      const drop = new Set(deleteIndices.filter(i => Number.isInteger(i) && i >= 0 && i < sources.length));
+      if (drop.size === 0) throw new Error('No valid page was chosen to delete');
+      if (drop.size >= sources.length) throw new Error("Can't delete every page — a file needs at least one page left");
+
+      const imagesToWrite = sources
+        .map((source, i) => ({ source, destName: names[i] ?? `page-${String(i).padStart(4, '0')}.jpg`, i }))
+        .filter(p => !drop.has(p.i))
+        .map(({ source, destName }) => ({ source, destName }));
+
+      const key = filePath.toLowerCase();
+      const backup = !pageDeleteBackedUp.has(key);
+      await rebuildArchive(filePath, filePath, imagesToWrite, getSlotTopLevelFolder(slot) ?? '', backup);
+      pageDeleteBackedUp.add(key);
+      return { success: true, pagesLeft: imagesToWrite.length, backedUp: backup };
+    } catch (err: any) {
+      return { success: false, error: err.message ?? 'Deleting the page failed' };
     }
   });
 

@@ -20,6 +20,10 @@ interface CbzViewerProps {
   controlsHideDelay?: number;
   controlBarMode?: 'auto-hide' | 'hover-only' | 'always-visible';
   bgColor?: string;
+  /** Where to open instead of page 1 in single view — used to keep your place
+   *  after a page is deleted and the file reloads. Read once, on mount. */
+  initialViewMode?: ViewMode;
+  initialPage?: number;
 }
 
 // Retry loading broken images (race condition during rapid extraction).
@@ -54,15 +58,16 @@ function useImageRetry(maxRetries = 3, delay = 300) {
   return { handleError, reset };
 }
 
-export default function CbzViewer({ images, extractionId, darkMode, onPageChange, onPagesShown, onNextFile, onPrevFile, centerPage, centerOffset, onToggleCenter, controlsHideDelay = 1500, controlBarMode = 'auto-hide', bgColor }: CbzViewerProps) {
+export default function CbzViewer({ images, extractionId, darkMode, onPageChange, onPagesShown, onNextFile, onPrevFile, centerPage, centerOffset, onToggleCenter, controlsHideDelay = 1500, controlBarMode = 'auto-hide', bgColor, initialViewMode, initialPage }: CbzViewerProps) {
   const imageUrl = (filename: string) => `cbz-image://host/${extractionId}/${filename}`;
-  const [viewMode, setViewMode] = useState<ViewMode>('single');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialViewMode ?? 'single');
+  const startPage = Math.max(0, Math.min(initialPage ?? 0, images.length - 1));
   const [fitMode, setFitMode] = useState<FitMode>('fit-page');
-  const [currentPage, setCurrentPage] = useState(0);
+  const [currentPage, setCurrentPage] = useState(startPage);
   // Page actually rendered in the DOM. Lags currentPage by one decode cycle so
   // the <img> never shows a partially-loaded state. Updates only after the
   // target page(s) have been decoded into Chromium's image cache.
-  const [displayedPage, setDisplayedPage] = useState(0);
+  const [displayedPage, setDisplayedPage] = useState(startPage);
   const [zoom, setZoom] = useState(1);
   const [showControls, setShowControls] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -265,8 +270,14 @@ export default function CbzViewer({ images, extractionId, darkMode, onPageChange
     }
   }, [currentPage, images, viewMode, extractionId]);
 
-  // Reset page when images change
+  // Reset page when images change. Not on mount: the starting page is already
+  // set from initialPage, and resetting here would throw away the "keep your
+  // place" position after a page delete. Compared by identity rather than a
+  // "first run" flag because Strict Mode runs mount effects twice.
+  const resetForImagesRef = useRef(images);
   useEffect(() => {
+    if (resetForImagesRef.current === images) return;
+    resetForImagesRef.current = images;
     setCurrentPage(0);
     setDisplayedPage(0);
     setZoom(1);
@@ -349,9 +360,13 @@ export default function CbzViewer({ images, extractionId, darkMode, onPageChange
       nextPage, prevPage, firstPage, lastPage, zoomIn, zoomOut, toggleFullscreen, setViewMode,
       getContentWidth: () => contentWidth,
       getAreaWidth: () => areaWidth,
+      // What is on screen right now (Ctrl+Shift+X reads this to know which
+      // page(s) to delete). displayedPage, not currentPage: it is the page the
+      // user actually sees.
+      getPageState: () => ({ viewMode, displayedPage, totalPages }),
     };
     return () => { delete (window as any).__cbzViewer; };
-  }, [nextPage, prevPage, firstPage, lastPage, zoomIn, zoomOut, toggleFullscreen, contentWidth, areaWidth]);
+  }, [nextPage, prevPage, firstPage, lastPage, zoomIn, zoomOut, toggleFullscreen, contentWidth, areaWidth, viewMode, displayedPage, totalPages]);
 
   // Controls visibility based on mode
   const controlsHoveredRef = useRef(false);

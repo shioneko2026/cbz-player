@@ -2,7 +2,8 @@ import React, { useEffect, useState, useCallback, useRef, useMemo, useLayoutEffe
 import { FileInfo } from './lib/types';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
-import CbzViewer from './components/CbzViewer';
+import CbzViewer, { type ViewMode } from './components/CbzViewer';
+import DeletePagePrompt, { type DeletePick } from './components/DeletePagePrompt';
 import ShortcutsOverlay from './components/ShortcutsOverlay';
 import CompareViewer from './components/CompareViewer';
 import RepackViewer from './components/RepackViewer';
@@ -33,6 +34,7 @@ declare global {
       cleanupCbz: (slot?: string) => Promise<void>;
       onExtractionProgress: (callback: (progress: { percent: number; status: string; slot?: string }) => void) => void;
       repackCbz: (originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) => Promise<{ success: boolean; error?: string; newPath?: string }>;
+      deletePages: (filePath: string, slot: string, deleteIndices: number[]) => Promise<{ success: boolean; error?: string; pagesLeft?: number; backedUp?: boolean }>;
       loadSettings: () => Promise<any>;
       saveSettings: (settings: any) => Promise<{ success: boolean }>;
       onMenuAction: (callback: (action: string) => void) => void;
@@ -315,6 +317,24 @@ function usePlaylistState() {
     pagesSeenRef.current.set(newPath, seen);
   }, []);
 
+  // Pages were deleted from a file: later pages move down to fill the gap, so
+  // renumber what was seen. A deleted page that had already been read still
+  // counts as read — it is kept under a negative placeholder number, which
+  // no real page can have, so the count (the set's size) stays right.
+  const remapPagesAfterDelete = useCallback((path: string, deleted: number[]) => {
+    const seen = pagesSeenRef.current.get(path);
+    if (!seen || deleted.length === 0) return;
+    const gone = [...deleted].sort((a, b) => a - b);
+    let placeholder = Math.min(0, ...seen) - 1;
+    const next = new Set<number>();
+    for (const p of seen) {
+      if (p < 0) { next.add(p); continue; }
+      if (gone.includes(p)) { next.add(placeholder--); continue; }
+      next.add(p - gone.filter(g => g < p).length);
+    }
+    pagesSeenRef.current.set(path, next);
+  }, []);
+
   const clearLog = useCallback(() => { setLogEntries([]); }, []);
 
   const { navigate, jumpTo } = useNavigation({
@@ -327,8 +347,22 @@ function usePlaylistState() {
     window.electronAPI?.setViewerTheme(dark);
   }, []);
 
+  // The file a page delete is rewriting right now (null when none). Sorting,
+  // renaming or recycling it mid-rewrite could leave a half-written file, so
+  // those wait until the rewrite is done (a few seconds).
+  const busyFileRef = useRef<string | null>(null);
+  const setBusyFile = useCallback((path: string | null) => { busyFileRef.current = path; }, []);
+  const refuseIfBusy = useCallback((path: string): boolean => {
+    const busy = busyFileRef.current;
+    if (!busy || busy.toLowerCase() !== path.toLowerCase()) return false;
+    const name = path.split(/[\/]/).pop() ?? path;
+    addLog(`Wait a moment — a page is still being deleted from ${name}`, 'text-amber-400', '⚠️');
+    return true;
+  }, [addLog]);
+
   const handleRename = useCallback(async (oldPath: string, newName: string) => {
     if (!window.electronAPI) return;
+    if (refuseIfBusy(oldPath)) return;
     const result = await window.electronAPI.renameFile(oldPath, newName);
     if (result.success && result.file) {
       movePagesSeen(oldPath, result.file.fullPath);
@@ -344,7 +378,7 @@ function usePlaylistState() {
     } else if (result.error) {
       alert(`Rename failed: ${result.error}`);
     }
-  }, []);
+  }, [refuseIfBusy]);
 
   // Sort action: move/purge current file, remove from playlist, advance to next
   const [isProcessing, setIsProcessing] = useState(false);
@@ -358,6 +392,7 @@ function usePlaylistState() {
 
     const file = files[currentIndexRef.current];
     if (!file) return;
+    if (refuseIfBusy(file.fullPath)) return;
 
     setIsProcessing(true);
 
@@ -465,7 +500,7 @@ function usePlaylistState() {
     // Shuffle / Skip-Viewed / viewedPaths are read from refs above, NOT deps —
     // see the ref-mirror comment near currentIndexRef. resetViewed is a stable
     // useCallback([]) identity so it costs nothing here.
-  }, [files, sortDestination, isProcessing, lastUndo, resetViewed]);
+  }, [files, sortDestination, isProcessing, lastUndo, resetViewed, refuseIfBusy]);
 
   // Reverse the most recent move-style sort. Moves the file from its sort
   // destination back to its original folder, re-inserts it into the playlist
@@ -523,6 +558,7 @@ function usePlaylistState() {
 
   const handleDeleteFiles = useCallback(async (paths: string[]): Promise<{ deleted: number; failed: number }> => {
     if (!window.electronAPI || paths.length === 0) return { deleted: 0, failed: 0 };
+    if (paths.some(p => refuseIfBusy(p))) return { deleted: 0, failed: 0 };
     const results = await window.electronAPI.trashFiles(paths);
     const deleted = new Set(results.filter(r => r.success).map(r => r.path));
     const failed = results.filter(r => !r.success);
@@ -552,7 +588,7 @@ function usePlaylistState() {
     }
 
     return { deleted: deleted.size, failed: failed.length };
-  }, [reconcileCurrentIndex, addLog]);
+  }, [reconcileCurrentIndex, addLog, refuseIfBusy]);
 
   // F5 / Ctrl+R: re-scan the source folder for the current playlist. Picks up
   // external renames (e.g. user renamed a file via Everything while CBZ Player
@@ -785,12 +821,15 @@ function usePlaylistState() {
     // beside their definitions. Every external caller must go through these.
     minLogSessionMinutes, setMinLogSessionMinutes,
     stats, logEntries, sessionStartTime, addLog, incrementStat, clearLog,
-    pageStats, recordPagesShown, movePagesSeen,
+    pageStats, recordPagesShown, movePagesSeen, remapPagesAfterDelete, setBusyFile,
     navigate, jumpTo, handleViewerTheme, handleToggleDocked,
   };
 }
 
 // ─── Viewer Window ─────────────────────────────────────────────────────────────
+
+/** What was on screen when Ctrl+Shift+X was pressed. */
+type DeleteContext = { path: string; slot: string; viewMode: ViewMode; displayedPage: number; totalPages: number };
 
 function ViewerWindow() {
   const [darkMode, setDarkMode] = useState(true);
@@ -813,6 +852,20 @@ function ViewerWindow() {
   // The file whose pages the viewer is showing right now — set only when its
   // unpack lands, so page reports are never filed under a file still loading.
   const loadedPathRef = useRef<string | null>(null);
+  // Delete page (Ctrl+Shift+X). viewRestore reopens the rewritten file at the
+  // same spot and view mode instead of page 1 / single view; it applies only
+  // to that file and is dropped as soon as another file is opened.
+  const [deletePrompt, setDeletePrompt] = useState<DeleteContext & { leftIdx: number; rightIdx: number } | null>(null);
+  const [deletingPage, setDeletingPage] = useState(false);
+  const deletingPageRef = useRef(false);
+  const [viewRestore, setViewRestore] = useState<{ path: string; viewMode: ViewMode; page: number } | null>(null);
+  const [viewerNotice, setViewerNotice] = useState<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const showNotice = useCallback((text: string) => {
+    setViewerNotice(text);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => setViewerNotice(null), 2500);
+  }, []);
   const filesRef = useRef<FileInfo[]>([]);
   const indexRef = useRef<number>(0);
 
@@ -868,6 +921,7 @@ function ViewerWindow() {
     const myCounter = ++extractionCounterRef.current;
     const slot = `main-${myCounter}`;
     extractRequestedPathRef.current = filePath;
+    setViewRestore(prev => (prev && prev.path !== filePath ? null : prev));
 
     setExtracting(true);
     setError(null);
@@ -1246,7 +1300,7 @@ function ViewerWindow() {
         // window used to quit by itself and no session log was ever written.
         case 'quit': handleAction('quit'); break;
         case 'openSettings': setSettingsOpen(true); break;
-        case 'repack': if (images.length > 0 && !repackMode && !ps.compareMode) setRepackMode(true); break;
+        case 'repack': if (images.length > 0 && !repackMode && !ps.compareMode && !deletingPageRef.current) setRepackMode(true); break;
         case 'enterComparePickMode': ps.enterComparePickMode(); break;
         case 'randomizePlaylist': ps.randomizePlaylist(); break;
         case 'filesAppended': {
@@ -1351,6 +1405,75 @@ function ViewerWindow() {
     setPendingRepackPath(null);
   }, [pendingRepackPath, extracting, images.length, ps.files, ps.currentIndex, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode]);
 
+  // ─── Delete page (Ctrl+Shift+X) ───────────────────────────────────────────
+  const performDeletePages = useCallback(async (ctx: DeleteContext, indices: number[]) => {
+    if (deletingPageRef.current || !window.electronAPI) return;
+    if (indices.length >= ctx.totalPages) { showNotice("Can't delete every page — a file needs at least one page left"); return; }
+    deletingPageRef.current = true;
+    setDeletingPage(true);
+    ps.setBusyFile(ctx.path);
+    const name = ctx.path.split(/[\\/]/).pop() ?? ctx.path;
+    const sorted = [...indices].sort((a, b) => a - b);
+    const label = sorted.length === 1 ? `page ${sorted[0] + 1}` : `pages ${sorted.map(i => i + 1).join(' and ')}`;
+    try {
+      const result = await window.electronAPI.deletePages(ctx.path, ctx.slot, sorted);
+      if (!result?.success) {
+        ps.addLog(`Couldn't delete ${label} of ${name} — ${result?.error ?? 'unknown error'}`, 'text-red-400', '❌');
+        alert(`Couldn't delete ${label}: ${result?.error ?? 'unknown error'}\n\nThe file was not changed.`);
+        return;
+      }
+      ps.remapPagesAfterDelete(ctx.path, sorted);
+      ps.addLog(`Deleted ${label} of ${name}${result.backedUp ? ' (original saved in [Repack Backup])' : ''}`, 'text-orange-400', '🗑️');
+      // Keep your place: pages after the deleted one(s) move down to fill the gap.
+      const left = result.pagesLeft ?? (ctx.totalPages - sorted.length);
+      const page = Math.max(0, Math.min(ctx.displayedPage - sorted.filter(i => i < ctx.displayedPage).length, left - 1));
+      // Reload only if the file is still the one on screen — if you moved on
+      // while it was being rewritten, don't yank you back to it.
+      const shown = filesRef.current[indexRef.current];
+      if (shown && shown.fullPath === ctx.path) {
+        setViewRestore({ path: ctx.path, viewMode: ctx.viewMode, page });
+        doExtract(ctx.path);
+      }
+    } finally {
+      ps.setBusyFile(null);
+      deletingPageRef.current = false;
+      setDeletingPage(false);
+    }
+  }, [doExtract, showNotice, ps.addLog, ps.remapPagesAfterDelete, ps.setBusyFile]);
+
+  const requestDeletePage = useCallback(() => {
+    if (repackMode || ps.compareMode || ps.comparePickMode || ps.comparePickTwoMode) {
+      showNotice('Delete page works in the normal reader only');
+      return;
+    }
+    if (deletingPageRef.current) { showNotice('Still deleting — one moment'); return; }
+    const path = loadedPathRef.current;
+    const viewer = (window as any).__cbzViewer;
+    const st = viewer?.getPageState?.() as { viewMode: ViewMode; displayedPage: number; totalPages: number } | undefined;
+    if (extracting || error || !extractionId || !path || !st) return;
+    if (st.viewMode === 'scroll') { showNotice('Switch to 1-page or dual view to delete a page'); return; }
+    if (st.totalPages <= 1) { showNotice("Can't delete the only page in this file"); return; }
+    const ctx: DeleteContext = { path, slot: extractionId, viewMode: st.viewMode, displayedPage: st.displayedPage, totalPages: st.totalPages };
+    const dp = st.displayedPage;
+    if (st.viewMode !== 'single' && dp + 1 < st.totalPages) {
+      // Two pages on screen: ask. Left/right are screen positions.
+      const leftIdx = st.viewMode === 'dual-rtl' ? dp + 1 : dp;
+      const rightIdx = st.viewMode === 'dual-rtl' ? dp : dp + 1;
+      setDeletePrompt({ ...ctx, leftIdx, rightIdx });
+      return;
+    }
+    performDeletePages(ctx, [dp]);
+  }, [repackMode, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode, extracting, error, extractionId, showNotice, performDeletePages]);
+
+  const handleDeletePick = useCallback((pick: DeletePick) => {
+    const p = deletePrompt;
+    if (!p) return;
+    setDeletePrompt(null);
+    const indices = pick === 'left' ? [p.leftIdx] : pick === 'right' ? [p.rightIdx] : [p.leftIdx, p.rightIdx];
+    performDeletePages(p, indices);
+  }, [deletePrompt, performDeletePages]);
+  const cancelDeletePrompt = useCallback(() => setDeletePrompt(null), []);
+
   const handleAction = useCallback((action: HotkeyAction) => {
     const viewer = (window as any).__cbzViewer;
     switch (action) {
@@ -1391,9 +1514,11 @@ function ViewerWindow() {
       case 'random-file': navigateFile('random'); break;
       case 'clear-log': ps.clearLog(); break;
       case 'enter-compare': ps.enterComparePickMode(); break;
+      case 'delete-page': requestDeletePage(); break;
       case 'enter-repack':
         // Only enter repack if there's something extracted to repack, and
         // we're not already mid-compare. No-op if already in repack mode.
+        if (deletingPageRef.current) { showNotice('Still deleting a page — one moment'); break; }
         if (!repackMode && !ps.compareMode && images.length > 0) setRepackMode(true);
         break;
       case 'toggle-shortcuts': setShortcutsOpen(v => !v); break;
@@ -1454,7 +1579,7 @@ function ViewerWindow() {
         break;
       }
     }
-  }, [navigateFile, ps.handleSort, ps.isDocked, ps.paneDark, ps.viewerDark, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode, panelWidth, playlistVisible, centerPage, repackMode, images.length, ps.shuffleEnabled, ps.enterComparePickMode, ps.randomizePlaylist, ps.minLogSessionMinutes, ps.lastUndo, ps.handleUndo, ps.immerseEnabled, ps.setImmerseEnabled, ps.pageStats]);
+  }, [navigateFile, ps.handleSort, ps.isDocked, ps.paneDark, ps.viewerDark, ps.compareMode, ps.comparePickMode, ps.comparePickTwoMode, panelWidth, playlistVisible, centerPage, repackMode, images.length, ps.shuffleEnabled, ps.enterComparePickMode, ps.randomizePlaylist, ps.minLogSessionMinutes, ps.lastUndo, ps.handleUndo, ps.immerseEnabled, ps.setImmerseEnabled, ps.pageStats, requestDeletePage, showNotice]);
 
   // Mirror the persisted UI settings into the main process on every change.
   // This is an in-memory push (no disk write), so it's cheap even while the
@@ -1479,7 +1604,7 @@ function ViewerWindow() {
   // includePageNav is off while repacking so the viewer's arrow page-nav doesn't
   // eat the keys — RepackViewer owns arrow/shift-arrow thumbnail navigation then.
   // Other hotkeys (sort, undo, quit, immerse) stay live in repack by design.
-  useHotkeys({ onAction: handleAction, includePageNav: !repackMode, disabled: settingsOpen || shortcutsOpen });
+  useHotkeys({ onAction: handleAction, includePageNav: !repackMode, disabled: settingsOpen || shortcutsOpen || deletePrompt !== null });
 
   const currentFile = ps.files[ps.currentIndex] ?? null;
   // "Left"/"right" files in compare mode. Pick-two and Explorer-launched compare
@@ -1633,6 +1758,8 @@ function ViewerWindow() {
                 extractionId={extractionId ?? '0'}
                 darkMode={darkMode}
                 onPagesShown={handlePagesShown}
+                initialViewMode={viewRestore && viewRestore.path === currentFile?.fullPath ? viewRestore.viewMode : undefined}
+                initialPage={viewRestore && viewRestore.path === currentFile?.fullPath ? viewRestore.page : undefined}
                 onNextFile={() => navigateFile('next')}
                 onPrevFile={() => navigateFile('prev')}
                 centerPage={centerPage}
@@ -1743,6 +1870,25 @@ function ViewerWindow() {
           categories={ps.categories}
           onClose={() => setShortcutsOpen(false)}
         />
+      )}
+
+      {/* Delete page (Ctrl+Shift+X): left/right/both prompt, busy badge, short notices */}
+      {deletePrompt && (
+        <DeletePagePrompt
+          leftPage={deletePrompt.leftIdx + 1}
+          rightPage={deletePrompt.rightIdx + 1}
+          bothAllowed={deletePrompt.totalPages > 2}
+          darkMode={darkMode}
+          onPick={handleDeletePick}
+          onCancel={cancelDeletePrompt}
+        />
+      )}
+      {(deletingPage || viewerNotice) && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[65] pointer-events-none">
+          <div className={`rounded-md px-4 py-2 text-sm shadow-lg ${darkMode ? 'bg-zinc-800 text-zinc-100' : 'bg-zinc-900 text-white'}`}>
+            {deletingPage ? 'Deleting page…' : viewerNotice}
+          </div>
+        </div>
       )}
 
       {/* Settings Modal */}

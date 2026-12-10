@@ -10,11 +10,17 @@ Windows desktop app for reading, sorting, comparing and repacking CBZ comic arch
 
 ## Verify before claiming done
 
-There is **no test framework**. Verification means both typechecks exit 0. Both have been clean since session 10 — a new error is a regression, never "pre-existing":
+There is **no test framework package**. Verification means both typechecks exit 0 and the logic checks below pass. Both have been clean since session 10 — a new error is a regression, never "pre-existing":
 
 ```bash
 node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit --ignoreDeprecations 6.0   # renderer
 node node_modules/typescript/bin/tsc -p tsconfig.node.json --noEmit                        # main
+```
+
+Pure logic also has automated checks, run with Node's built-in test runner (no test packages installed). Test files are `*.test.ts`, kept out of both typechecks:
+
+```bash
+node --experimental-strip-types --test src/renderer/lib/*.test.ts src/main/*.test.ts
 ```
 
 **Do not use `npx tsc` here.** In this environment it resolves to a placeholder package that prints *"This is not the tsc command you are looking for"* and exits 1 — it never runs the project compiler, and a green-looking run means nothing.

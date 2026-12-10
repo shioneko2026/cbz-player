@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   pageAllowance, parseTags, nameDiff, dhashFromGray, hamming, tileDiff, alignPages,
   summarizeCheck, summaryLine, decideKeep, typicalPage, packedFromDates, formatLocalDate,
-  mirrorState, listDifferences, differenceAt, stepLabel,
+  mirrorState, listDifferences, differenceAt, stepLabel, pairOnScreen,
 } from './compare-logic.ts';
 import type { AlignedRow, CheckState, FineScore, PageKey, SideFacts, CheckResult } from './compare-logic.ts';
 
@@ -167,6 +167,29 @@ test('summarizeCheck: two heavy pages out of many is not an edition', () => {
 // ---------- summaryLine ----------
 test('summaryLine: checking', () => {
   assert.equal(lineText(summaryLine({ status: 'checking' }, 10, 10)), 'Checking pages…');
+});
+
+test('summaryLine: an unreadable page names its side and page', () => {
+  assert.equal(lineText(summaryLine({ status: 'failed', reason: "couldn't be read", side: 'right', page: 7 }, 10, 10)),
+    "Couldn't check pages: right page 7 couldn't be read");
+});
+
+test('mirrorState: after a swap, an unreadable page is reported on the other side', () => {
+  const s: CheckState = { status: 'failed', reason: "couldn't be read", side: 'left', page: 7 };
+  assert.deepEqual(mirrorState(s), { status: 'failed', reason: "couldn't be read", side: 'right', page: 7 });
+  assert.equal(lineText(summaryLine(mirrorState(s), 10, 10)), "Couldn't check pages: right page 7 couldn't be read");
+});
+
+test('pairOnScreen: same pair loaded → same', () => {
+  assert.equal(pairOnScreen('a.cbz\nb.cbz', 'a.cbz\nb.cbz'), 'same');
+});
+
+test('pairOnScreen: still unpacking → unpacking (Delete works as before)', () => {
+  assert.equal(pairOnScreen('', 'a.cbz\nb.cbz'), 'unpacking');
+});
+
+test('pairOnScreen: the selected pair changed but the screen still shows the old one → different', () => {
+  assert.equal(pairOnScreen('a.cbz\nb.cbz', 'c.cbz\nb.cbz'), 'different');
 });
 
 test('summaryLine: failed', () => {

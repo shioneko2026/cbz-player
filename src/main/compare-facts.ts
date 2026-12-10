@@ -8,6 +8,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { getSlotSources, getSlotModified, type ImageSource } from './cbz-extractor';
 import { readImageHeader, type PageInfo } from './image-header';
+import { packedFromTimes } from './packed-date';
 
 // Same shape as SideFacts in src/renderer/lib/compare-logic.ts (main can't import renderer code).
 export interface SideFacts {
@@ -18,8 +19,6 @@ export interface SideFacts {
   sizeBytes: number;
   name: string;
 }
-
-const EARLIEST_PLAUSIBLE = Date.UTC(1990, 0, 1);
 
 export async function readSourceBytes(src: ImageSource): Promise<Buffer> {
   return 'memory' in src ? src.memory : fs.promises.readFile(src.disk);
@@ -37,11 +36,7 @@ export async function computeSideFacts(slot: string, filePath: string): Promise<
     pages.push(readImageHeader(buf));
   }
 
-  let packedMs: number | null = null;
-  for (const d of getSlotModified(slot) ?? []) {
-    const t = d ? d.getTime() : NaN;
-    if (Number.isFinite(t) && t >= EARLIEST_PLAUSIBLE && (packedMs === null || t > packedMs)) packedMs = t;
-  }
+  const packedMs = packedFromTimes((getSlotModified(slot) ?? []).map(d => (d ? d.getTime() : null)), Date.now());
 
   const stat = await fs.promises.stat(path.toNamespacedPath(filePath));
   return { pageCount: sources.length, hashes, pages, packedMs, sizeBytes: stat.size, name: path.basename(filePath) };

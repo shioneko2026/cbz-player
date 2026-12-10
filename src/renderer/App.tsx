@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { FileInfo } from './lib/types';
-import { mirrorState, type SideFacts } from './lib/compare-logic';
+import { mirrorState, pairOnScreen, type SideFacts, type CheckState } from './lib/compare-logic';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
 import { usePageCheck } from './hooks/usePageCheck';
@@ -1005,15 +1005,19 @@ function ViewerWindow() {
     setCompareSwapped(false);
     setCompareLoadedKey('');
 
+    // cancelled is set by this effect's cleanup (leaving compare or a new pair), so a
+    // superseded run stops writing images/keys. (Reading ps.compareMode here would see
+    // the value captured when the run started — it never stopped an old run.)
+    let cancelled = false;
     (async () => {
       try {
         const leftResult = await window.electronAPI.extractCbz(leftFile.fullPath, 'compare-left');
-        if (!ps.compareMode) return;
+        if (cancelled) return;
         setCompareLeftImages(leftResult.images);
         setCompareLeftId(leftResult.extractionId ?? '');
 
         const rightResult = await window.electronAPI.extractCbz(rightFile.fullPath, 'compare-right');
-        if (!ps.compareMode) return;
+        if (cancelled) return;
         setCompareRightImages(rightResult.images);
         setCompareRightId(rightResult.extractionId ?? '');
         if (rightResult.images.length > 0 && leftResult.images.length > 0) {
@@ -1023,6 +1027,7 @@ function ViewerWindow() {
         console.error('Compare extraction failed:', err);
       }
     })();
+    return () => { cancelled = true; };
   }, [ps.compareMode, ps.compareFileIndex, ps.compareLeftIndex]);
 
   const doExtract = useCallback((filePath: string) => {
@@ -1760,6 +1765,18 @@ function ViewerWindow() {
     runKey: `${compareLeftPath}\n${compareRightPath}`,
     onError: (msg) => ps.addLog(`Compare page check failed: ${msg}`, 'text-red-400', '❌'),
   });
+  // The selected pair can change while compare is open (e.g. a file-navigation key moves
+  // the current file). The pages on screen don't follow, so the summary says so and both
+  // Delete buttons refuse — otherwise Delete would remove a file that isn't shown.
+  const compareOnScreen = pairOnScreen(compareLoadedKey, `${compareLeftPath}\n${compareRightPath}`);
+  const compareCheck: CheckState = compareOnScreen === 'different'
+    ? { status: 'failed', reason: 'the selected files changed. Press Escape and reopen compare' }
+    : (compareSwapped ? mirrorState(pageCheck.state) : pageCheck.state);
+  const refuseStaleCompareDelete = (): boolean => {
+    if (compareOnScreen !== 'different') return false;
+    ps.addLog('Delete refused: the files on screen are no longer the selected pair. Press Escape and reopen compare.', 'text-red-400', '❌');
+    return true;
+  };
   const showDockedPanel = ps.isDocked && playlistVisible;
   // Center-page offset: shift viewer content left by half the panel width
   const toggleWidth = ps.isDocked ? 12 : 0;
@@ -1789,7 +1806,7 @@ function ViewerWindow() {
             rightImages={compareSwapped ? compareLeftImages : compareRightImages}
             rightExtractionId={compareSwapped ? compareLeftId : compareRightId}
             rightName={compareSwapped ? (compareLeftFile?.name ?? '') : (compareRightFile?.name ?? '')}
-            check={compareSwapped ? mirrorState(pageCheck.state) : pageCheck.state}
+            check={compareCheck}
             leftFacts={compareSwapped ? pageCheck.right : pageCheck.left}
             rightFacts={compareSwapped ? pageCheck.left : pageCheck.right}
             darkMode={darkMode}
@@ -1798,6 +1815,7 @@ function ViewerWindow() {
             onSwap={() => setCompareSwapped(s => !s)}
             onDeleteLeft={async () => {
               const fileToDelete = compareSwapped ? compareRightFile : compareLeftFile;
+              if (refuseStaleCompareDelete()) return;
               if (fileToDelete) {
                 // Wait for the actual trash result before exiting compare. If trash
                 // failed (e.g. long-path failure surfaced via addLog), keep compare
@@ -1808,6 +1826,7 @@ function ViewerWindow() {
             }}
             onDeleteRight={async () => {
               const fileToDelete = compareSwapped ? compareLeftFile : compareRightFile;
+              if (refuseStaleCompareDelete()) return;
               if (fileToDelete) {
                 const r = await ps.handleDeleteFiles([fileToDelete.fullPath]);
                 if (r.failed === 0) ps.exitCompare();

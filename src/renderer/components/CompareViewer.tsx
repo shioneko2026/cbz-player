@@ -381,6 +381,8 @@ export default function CompareViewer(props: CompareViewerProps) {
         onDelete={(side) => { setDeleteHover(null); (side === 'left' ? onDeleteLeft : onDeleteRight)?.(); }}
         deleteHover={deleteHover}
         onHoverDelete={setDeleteHover}
+        leftName={leftName}
+        rightName={rightName}
       />
 
       {/* Shared controls bar — absolute overlay, shows on mouse move */}

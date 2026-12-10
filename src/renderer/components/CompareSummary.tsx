@@ -23,6 +23,8 @@ export interface CompareSummaryProps {
   onDelete: (side: Side) => void;
   deleteHover: Side | null;            // owned by CompareViewer, so the box and the pages never disagree
   onHoverDelete: (side: Side | null) => void;
+  leftName: string;                    // playlist names, shown until the facts arrive (or if they never do)
+  rightName: string;
 }
 
 export const DELETE_RED = '#ef1f1f';
@@ -87,7 +89,8 @@ export default function CompareSummary(props: CompareSummaryProps) {
     if (formatLocalDate(packed.l) === formatLocalDate(packed.r)) return 'same';
     return packed.l > packed.r ? 'left' : 'right';   // the NEWER one
   })();
-  const names = facts ? nameDiff(facts.left.name, facts.right.name) : null;
+  const names = facts ? nameDiff(facts.left.name, facts.right.name)
+    : (props.leftName && props.rightName ? nameDiff(props.leftName, props.rightName) : null);
   const namesDiffer = !!names && (names.left.some(s => s.differs) || names.right.some(s => s.differs));
 
   // ---- pieces ----

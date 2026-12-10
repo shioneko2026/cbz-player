@@ -33,6 +33,13 @@ function cleanMessage(err: unknown): string {
   return raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
+/** A page the renderer couldn't decode. Side/page stay data so the summary can mirror them on swap. */
+class PageReadError extends Error {
+  constructor(readonly side: Side, readonly page: number) { super(`${side} page ${page} couldn't be read`); }
+}
+
+const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
 function toGray(rgba: Uint8ClampedArray): Uint8Array {
   const n = FINE_W * FINE_H;
   const lum = new Float32Array(n);
@@ -78,7 +85,7 @@ export function usePageCheck(args: PageCheckArgs): PageCheckResult {
         try {
           bitmap = await createImageBitmap(new Blob([bytes as Uint8Array<ArrayBuffer>]), { resizeWidth: FINE_W, resizeHeight: FINE_H, resizeQuality: 'medium' });
         } catch {
-          throw new Error(`${side} page ${index + 1} couldn't be read`);
+          throw new PageReadError(side, index + 1);
         }
         try {
           canvas ??= new OffscreenCanvas(FINE_W, FINE_H);
@@ -130,6 +137,12 @@ export function usePageCheck(args: PageCheckArgs): PageCheckResult {
         setState({ status: 'done', result: summarizeCheck(rows, fine), rows });
       } catch (err) {
         if (stale()) return;
+        if (err instanceof PageReadError) {
+          // The log names the FILE, not a side: the side changes meaning after a swap.
+          setState({ status: 'failed', reason: "couldn't be read", side: err.side, page: err.page });
+          onErrorRef.current(`page ${err.page} of "${baseName(err.side === 'left' ? leftPath : rightPath)}" couldn't be read`);
+          return;
+        }
         const reason = cleanMessage(err);
         setState({ status: 'failed', reason });
         onErrorRef.current(reason);

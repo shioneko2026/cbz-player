@@ -4,6 +4,7 @@ import os from 'os';
 import { execFile } from 'child_process';
 import sevenBin from '7zip-bin';
 import yauzl from 'yauzl';
+import { dropUnpackTimes } from './packed-date';
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
 
@@ -24,6 +25,9 @@ interface SlotData {
 }
 
 const slotData = new Map<string, SlotData>();
+// Newest unpack request per slot. An older unpack that finishes later must not overwrite
+// a newer one (e.g. leaving compare while a big 7z unpacks, then opening another pair).
+const slotRequest = new Map<string, number>();
 let extractionCounter = 0;
 
 function isImageFile(filename: string): boolean {
@@ -171,6 +175,8 @@ export async function extractCbz(
 ): Promise<{ images: string[]; imageNames: string[]; extractionId: string; topLevelFolder: string }> {
   cleanupSlot(slot);
   ++extractionCounter;
+  const myRequest = (slotRequest.get(slot) ?? 0) + 1;
+  slotRequest.set(slot, myRequest);
 
   // Read the archive bytes via a long-path-safe namespaced path. This is the
   // ONLY disk access to the user-supplied path; every downstream extractor
@@ -224,6 +230,7 @@ export async function extractCbz(
   }
 
   let diskTempDir: string | null = null;
+  let unpackStartedMs = 0;  // when 7-Zip started writing pages (their file times may be this moment)
   let diskEntries: Array<{ relativePath: string; fullPath: string }> | null = null;
 
   if (!memoryEntries) {
@@ -234,6 +241,7 @@ export async function extractCbz(
     diskTempDir = path.join(os.tmpdir(), `cbz-${shortId()}`);
     try {
       fs.mkdirSync(diskTempDir, { recursive: true });
+      unpackStartedMs = Date.now();
       await extract7zFromBuffer(archiveBuffer, diskTempDir);
       const collected: Array<{ relativePath: string; fullPath: string }> = [];
       collectImages(diskTempDir, diskTempDir, collected);
@@ -272,7 +280,10 @@ export async function extractCbz(
     sources = diskEntries.map(d => ({ disk: d.fullPath }));
     names = diskEntries.map(d => path.basename(d.fullPath));
     relativePaths = diskEntries.map(d => d.relativePath);
-    modified = diskEntries.map(d => { try { return validDate(fs.statSync(d.fullPath).mtime); } catch { return null; } });
+    // A 7z with no stored times gets the unpack moment as each page's time — not a
+    // packing date. dropUnpackTimes turns those into unknown (Compare 2 shows "unknown").
+    const diskTimes = diskEntries.map(d => { try { return validDate(fs.statSync(d.fullPath).mtime)?.getTime() ?? null; } catch { return null; } });
+    modified = dropUnpackTimes(diskTimes, unpackStartedMs).map(t => (t === null ? null : new Date(t)));
   } else {
     throw new Error('Extraction produced no images');
   }
@@ -285,6 +296,13 @@ export async function extractCbz(
   }
 
   const topLevelFolder = detectTopLevelFolder(relativePaths);
+  if (slotRequest.get(slot) !== myRequest) {
+    // A newer unpack of this slot was requested meanwhile: discard this one.
+    if (diskTempDir && fs.existsSync(diskTempDir)) {
+      try { fs.rmSync(diskTempDir, { recursive: true, force: true }); } catch {}
+    }
+    throw new Error(`Unpack of ${path.basename(cbzPath)} was superseded by a newer one`);
+  }
   slotData.set(slot, { tempDir: diskTempDir, sources, names, relativePaths, topLevelFolder, modified });
 
   onProgress?.(100, 'Done');

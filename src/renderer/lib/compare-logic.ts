@@ -14,7 +14,8 @@ export interface CheckResult {
   changed: AlignedRow[];
   onlyLeft: number[]; onlyRight: number[];
 }
-export type CheckState = { status: 'checking' } | { status: 'failed'; reason: string } | { status: 'done'; result: CheckResult; rows: AlignedRow[] };
+// A failure about one page carries side + page (1-based) as data, so a swap can flip the side.
+export type CheckState = { status: 'checking' } | { status: 'failed'; reason: string; side?: Side; page?: number } | { status: 'done'; result: CheckResult; rows: AlignedRow[] };
 export interface LinePart { text: string; jump?: { left: number | null; right: number | null } }
 export interface KeepDecision { keep: Side | null; reason: string }
 export interface Difference { kind: 'changed' | 'onlyLeft' | 'onlyRight'; left: number; right: number }
@@ -224,7 +225,10 @@ export function stepLabel(diffs: Difference[], current: number | null): string {
 // ---------- summary line ----------
 export function summaryLine(state: CheckState, leftCount: number, rightCount: number): LinePart[] {
   if (state.status === 'checking') return [{ text: 'Checking pages…' }];
-  if (state.status === 'failed') return [{ text: `Couldn't check pages: ${state.reason}` }];
+  if (state.status === 'failed') {
+    const where = state.side && state.page ? `${state.side} page ${state.page} ` : '';
+    return [{ text: `Couldn't check pages: ${where}${state.reason}` }];
+  }
   const { result, rows } = state;
   if (result.kind === 'edition') return [{ text: 'Every page differs a lot — likely a different edition (e.g. colorized)' }];
   if (result.kind === 'identical') {
@@ -353,8 +357,21 @@ export function formatLocalDate(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+// ---------- which pair is on screen ----------
+
+/**
+ * Keys are "leftPath\nrightPath". loadedKey is the pair whose pages are unpacked and shown
+ * ('' while unpacking). 'different' means the selected pair changed without the screen
+ * following — Delete must then refuse, or it would remove a file that isn't shown.
+ */
+export function pairOnScreen(loadedKey: string, selectedKey: string): 'unpacking' | 'same' | 'different' {
+  if (loadedKey === '') return 'unpacking';
+  return loadedKey === selectedKey ? 'same' : 'different';
+}
+
 // ---------- swap ----------
 export function mirrorState(state: CheckState): CheckState {
+  if (state.status === 'failed') return state.side ? { ...state, side: state.side === 'left' ? 'right' : 'left' } : state;
   if (state.status !== 'done') return state;
   const flip = (r: AlignedRow): AlignedRow => ({ left: r.right, right: r.left, identical: r.identical });
   const { result } = state;

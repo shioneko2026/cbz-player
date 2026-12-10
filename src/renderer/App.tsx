@@ -3,6 +3,7 @@ import { FileInfo } from './lib/types';
 import type { SideFacts } from './lib/compare-logic';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
+import { usePageCheck } from './hooks/usePageCheck';
 import CbzViewer, { type ViewMode } from './components/CbzViewer';
 import DeletePagePrompt, { type DeletePick } from './components/DeletePagePrompt';
 import ShortcutsOverlay from './components/ShortcutsOverlay';
@@ -1736,6 +1737,20 @@ function ViewerWindow() {
   const compareLeftFileIdx = ps.compareLeftIndex ?? ps.currentIndex;
   const compareLeftFile = ps.files[compareLeftFileIdx] ?? null;
   const compareRightFile = ps.compareFileIndex !== null ? (ps.files[ps.compareFileIndex] ?? null) : null;
+  // Compare 2 summary: page check over the two extracted compare slots. Runs once
+  // both sides are extracted; a new pair restarts it, a swap does not (the box
+  // mirrors the result instead).
+  const compareLeftPath = compareLeftFile?.fullPath ?? '';
+  const compareRightPath = compareRightFile?.fullPath ?? '';
+  const pageCheck = usePageCheck({
+    active: ps.compareMode && compareLeftImages.length > 0 && compareRightImages.length > 0,
+    leftSlot: 'compare-left',
+    rightSlot: 'compare-right',
+    leftPath: compareLeftPath,
+    rightPath: compareRightPath,
+    runKey: `${compareLeftPath}\n${compareRightPath}`,
+    onError: (msg) => ps.addLog(`Compare page check failed: ${msg}`, 'text-red-400', '❌'),
+  });
   const showDockedPanel = ps.isDocked && playlistVisible;
   // Center-page offset: shift viewer content left by half the panel width
   const toggleWidth = ps.isDocked ? 12 : 0;

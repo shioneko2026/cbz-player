@@ -49,6 +49,13 @@ test('nameDiff highlights only parts the other name lacks', () => {
   assert.equal(d.left.map(s => s.text).join(''), 'A [English] [Decensored].cbz');
 });
 
+test('nameDiff keeps the file extension apart from the last word', () => {
+  const d = nameDiff('[C (A)] Some Title [English] [Group Scans].cbz', '[C (A)] Some Title.cbz');
+  assert.deepEqual(d.left.filter(s => s.differs).map(s => s.text), ['[English]', '[Group Scans]']);
+  assert.deepEqual(d.right.filter(s => s.differs).map(s => s.text), []);
+  assert.equal(d.right.map(s => s.text).join(''), '[C (A)] Some Title.cbz');
+});
+
 test('nameDiff ignores tag order', () => {
   const d = nameDiff('T [Digital] [English]', 'T [English] [Digital]');
   assert.equal(d.left.some(s => s.differs) || d.right.some(s => s.differs), false);
@@ -138,6 +145,13 @@ test('summarizeCheck: re-saved pages under the threshold still count as the same
   assert.equal(r.identicalCount, 2);
 });
 
+test('summarizeCheck: a one-word caption fix (max tile 4.5, seen on a real pair) counts as changed', () => {
+  const rows: AlignedRow[] = [{ left: 0, right: 0, identical: false }, { left: 1, right: 1, identical: true }];
+  const r = summarizeCheck(rows, new Map([[0, { maxTile: 4.5, meanTile: 0.1 }]]));
+  assert.equal(r.kind, 'differs');
+  assert.equal(r.changed.length, 1);
+});
+
 test('summarizeCheck: heavy change on most pages → edition', () => {
   const rows: AlignedRow[] = Array.from({ length: 10 }, (_, i) => ({ left: i, right: i, identical: false }));
   const fine = new Map<number, FineScore>(rows.map((_, i) => [i, { maxTile: 80, meanTile: i < 9 ? 9 : 2 }]));
@@ -202,6 +216,12 @@ test('summaryLine: more than 6 references collapse into +N more', () => {
   const parts = summaryLine(s, 20, 20);
   assert.equal(parts.filter(p => p.jump).length, 6);
   assert.ok(lineText(parts).includes('+2 more'));
+});
+
+test('summaryLine: no identical pages says so in words', () => {
+  const rows: AlignedRow[] = [{ left: 0, right: 0, identical: false }, { left: 1, right: 1, identical: false }];
+  const s = done({ kind: 'differs', identicalCount: 0, changed: rows, onlyLeft: [], onlyRight: [] }, rows);
+  assert.equal(lineText(summaryLine(s, 2, 2)), 'No pages identical · pages 1–2 differ');
 });
 
 test('summaryLine: edition', () => {

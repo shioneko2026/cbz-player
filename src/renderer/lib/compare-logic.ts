@@ -21,7 +21,9 @@ export interface Difference { kind: 'changed' | 'onlyLeft' | 'onlyRight'; left: 
 
 // ---------- tuning (spec §6; re-checked in Task 6) ----------
 export const DHASH_MATCH_BITS = 12;     // fingerprints this close = same picture
-export const CHANGED_MAX_TILE = 10;     // a 20 px tile differing more than this = page changed
+export const CHANGED_MAX_TILE = 3;      // a 20 px tile differing more than this = page changed.
+                                        // Measured 2026-12-10: re-saved identical pages ≤ 1.0; a one-word caption fix 4.5;
+                                        // decensored pages mostly 5.8–24 (the old value 10 missed about half of them).
 export const HEAVY_MEAN_TILE = 8;       // whole page differing more than this = heavy change
 export const EDITION_SHARE = 0.8;       // this share of paired pages heavy = different edition
 export const SHARPER_PERCENT = 10;      // long edge must be this much bigger to count as sharper
@@ -54,7 +56,13 @@ export function parseTags(name: string): { decensored: boolean; english: boolean
 }
 
 export function nameDiff(a: string, b: string): { left: { text: string; differs: boolean }[]; right: { text: string; differs: boolean }[] } {
-  const tokenize = (s: string) => s.match(/\[[^\]]*\]|\([^)]*\)|\s+|[^\s[\]()]+|[[\]()]/g) ?? [];
+  // The file extension is its own token, so "Title.cbz" and "Title [English].cbz" share "Title".
+  const tokenize = (s: string) => {
+    const ext = s.match(/\.[A-Za-z0-9]{1,5}$/)?.[0] ?? '';
+    const body = ext ? s.slice(0, -ext.length) : s;
+    const tokens = body.match(/\[[^\]]*\]|\([^)]*\)|\s+|[^\s[\]()]+|[[\]()]/g) ?? [];
+    return ext ? [...tokens, ext] : tokens;
+  };
   const mark = (mine: string[], theirs: string[]) => {
     const pool = new Map<string, number>();
     for (const t of theirs) if (t.trim()) pool.set(t.toLowerCase(), (pool.get(t.toLowerCase()) ?? 0) + 1);
@@ -231,7 +239,7 @@ export function summaryLine(state: CheckState, leftCount: number, rightCount: nu
   };
   let shown = 0, hidden = 0;
   const take = () => (shown < MAX_REFERENCES ? (shown++, true) : (hidden++, false));
-  const parts: LinePart[] = [{ text: `${plural(result.identicalCount, 'page', 'pages')} identical` }];
+  const parts: LinePart[] = [{ text: result.identicalCount === 0 ? 'No pages identical' : `${plural(result.identicalCount, 'page', 'pages')} identical` }];
 
   // Changed pages, grouped into runs of consecutive pairs, numbered by the left file.
   const runs: AlignedRow[][] = [];

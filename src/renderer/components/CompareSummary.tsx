@@ -2,7 +2,7 @@
 // facts, the suggested Delete, and the filenames — or, when collapsed (Tab), a
 // one-line pill with only what differs. Design: vault "Compare Summary Spec.md" §4–§5.
 
-import React, { useState } from 'react';
+import React from 'react';
 import {
   summaryLine, decideKeep, pageAllowance, typicalPage, formatLocalDate, nameDiff, stepLabel, SHARPER_PERCENT,
   type CheckState, type SideFacts, type Side, type Difference,
@@ -21,6 +21,7 @@ export interface CompareSummaryProps {
   currentDiff: number | null;
   onStep: (delta: 1 | -1) => void;
   onDelete: (side: Side) => void;
+  deleteHover: Side | null;            // owned by CompareViewer, so the box and the pages never disagree
   onHoverDelete: (side: Side | null) => void;
 }
 
@@ -29,16 +30,25 @@ export const KEEP_GREEN_DARK = '#1EFF53';
 export const KEEP_GREEN_LIGHT = '#15803d';
 export const MARK_ORANGE = '#f59e0b';
 
+// U+FE0E asks for the plain text arrow; without it Windows draws ◀ ▶ as blue emoji squares.
+const L_ARROW = '\u25C0\uFE0E', R_ARROW = '\u25B6\uFE0E';
+
 function formatMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Both sizes, in MB — or in KB when MB rounding would show two equal numbers for different sizes. */
+function sizePair(a: number, b: number): [string, string] {
+  const ma = formatMB(a), mb = formatMB(b);
+  if (ma !== mb || a === b) return [ma, mb];
+  return [`${Math.round(a / 1024)} KB`, `${Math.round(b / 1024)} KB`];
 }
 
 type Winner = Side | 'same' | 'close' | null;   // close = differs but not by enough to win
 
 export default function CompareSummary(props: CompareSummaryProps) {
-  const { check, left, right, leftPageCount, rightPageCount, open, darkMode, onJump, diffs, currentDiff, onStep, onDelete, onHoverDelete } = props;
-  const [hover, setHover] = useState<Side | null>(null);
-  const setHoverBoth = (s: Side | null) => { setHover(s); onHoverDelete(s); };
+  const { check, left, right, leftPageCount, rightPageCount, open, darkMode, onJump, diffs, currentDiff, onStep, onDelete, deleteHover: hover, onHoverDelete } = props;
+  const setHoverBoth = onHoverDelete;
 
   const green = darkMode ? KEEP_GREEN_DARK : KEEP_GREEN_LIGHT;
   const orange = darkMode ? '#fbbf24' : '#b45309';
@@ -58,6 +68,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
     if (Math.abs(d) <= pageAllowance(Math.max(leftPageCount, rightPageCount))) return 'close';
     return d > 0 ? 'left' : 'right';
   })();
+  const sizes = facts ? sizePair(facts.left.sizeBytes, facts.right.sizeBytes) : null;
   const sizeWinner: Winner = !facts ? null : facts.left.sizeBytes === facts.right.sizeBytes ? 'same' : facts.left.sizeBytes > facts.right.sizeBytes ? 'left' : 'right';
   const lp = facts ? typicalPage(facts.left.pages) : null;
   const rp = facts ? typicalPage(facts.right.pages) : null;
@@ -81,8 +92,8 @@ export default function CompareSummary(props: CompareSummaryProps) {
 
   // ---- pieces ----
   const label = (text: string, w: Winner) => {
-    const arrowL = w === 'left' ? <span style={{ color: green }}>◀ </span> : null;
-    const arrowR = w === 'right' ? <span style={{ color: green }}> ▶</span> : null;
+    const arrowL = w === 'left' ? <span style={{ color: green }}>{L_ARROW} </span> : null;
+    const arrowR = w === 'right' ? <span style={{ color: green }}> {R_ARROW}</span> : null;
     const sign = w === 'same' ? '=' : w === 'close' ? '≈' : null;
     return (
       <div className="text-center text-[11px] tracking-[0.08em]" style={{ color: faint }}>
@@ -140,7 +151,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
     const glow = hover === side ? DELETE_RED : hover !== null ? green : null;
     return (
       <div style={glow ? { color: glow, textShadow: `0 0 8px ${glow}` } : { color: muted }}>
-        {side === 'left' ? '◀ ' : '▶ '}
+        {side === 'left' ? `${L_ARROW} ` : `${R_ARROW} `}
         {segs ? segs.map((s, i) => s.differs
           ? <span key={i} className="rounded px-0.5" style={glow ? undefined : { color: orange, background: darkMode ? 'rgba(251,191,36,.12)' : 'rgba(180,83,9,.10)' }}>{s.text}</span>
           : <React.Fragment key={i}>{s.text}</React.Fragment>) : '…'}
@@ -164,8 +175,8 @@ export default function CompareSummary(props: CompareSummaryProps) {
     else if (check.result.kind === 'edition') bits.push({ text: 'different edition' });
     else bits.push({ text: diffs.length === 1 ? '1 page difference' : `${diffs.length} page differences`, color: orange });
     if (leftPageCount !== rightPageCount) bits.push({ text: `${leftPageCount} ≠ ${rightPageCount} pages` });
-    if (resWinner === 'left' || resWinner === 'right') bits.push({ text: resWinner === 'left' ? '◀ sharper' : 'sharper ▶', color: green });
-    if (sizeWinner === 'left' || sizeWinner === 'right') bits.push({ text: sizeWinner === 'left' ? '◀ bigger' : 'bigger ▶' });
+    if (resWinner === 'left' || resWinner === 'right') bits.push({ text: resWinner === 'left' ? `${L_ARROW} sharper` : `sharper ${R_ARROW}`, color: green });
+    if (sizeWinner === 'left' || sizeWinner === 'right') bits.push({ text: sizeWinner === 'left' ? `${L_ARROW} bigger` : `bigger ${R_ARROW}` });
     if (namesDiffer) bits.push({ text: 'names differ' });
     return (
       <div className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 flex items-center gap-3 rounded-full border px-3 py-1.5 text-xs ${panel}`}>
@@ -210,9 +221,9 @@ export default function CompareSummary(props: CompareSummaryProps) {
         {label('PAGES', pagesWinner)}
         {value(String(rightPageCount), 'right', pagesWinner, { neutralStrong: true })}
 
-        {value(facts ? formatMB(facts.left.sizeBytes) : '…', 'left', sizeWinner)}
+        {value(sizes ? sizes[0] : '…', 'left', sizeWinner)}
         {label('SIZE', sizeWinner)}
-        {value(facts ? formatMB(facts.right.sizeBytes) : '…', 'right', sizeWinner)}
+        {value(sizes ? sizes[1] : '…', 'right', sizeWinner)}
 
         {value(!facts ? '…' : lp ? `${lp.width} × ${lp.height}` : 'unknown', 'left', resWinner)}
         {label('RESOLUTION', resWinner)}

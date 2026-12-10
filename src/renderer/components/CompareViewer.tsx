@@ -162,6 +162,15 @@ export default function CompareViewer(props: CompareViewerProps) {
     jumpTo(diffs[i].left, diffs[i].right);
   }, [diffs, currentDiff, leftPage, jumpTo]);
 
+  // A Delete-hover glow must never outlive the pointer: clear it when the pair
+  // changes or the window loses focus (mouseleave doesn't always arrive then).
+  useEffect(() => { setDeleteHover(null); }, [leftName, rightName]);
+  useEffect(() => {
+    const clear = () => setDeleteHover(null);
+    window.addEventListener('blur', clear);
+    return () => window.removeEventListener('blur', clear);
+  }, []);
+
   // Where each page's art sits on screen, for the hover / difference outlines.
   const measure = useCallback(() => {
     const next = { left: artRect(imgRefs.left.current, boxRefs.left.current, fitMode), right: artRect(imgRefs.right.current, boxRefs.right.current, fitMode) };
@@ -370,6 +379,7 @@ export default function CompareViewer(props: CompareViewerProps) {
         currentDiff={currentDiff}
         onStep={stepDiff}
         onDelete={(side) => { setDeleteHover(null); (side === 'left' ? onDeleteLeft : onDeleteRight)?.(); }}
+        deleteHover={deleteHover}
         onHoverDelete={setDeleteHover}
       />
 

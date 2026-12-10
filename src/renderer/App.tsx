@@ -978,6 +978,11 @@ function ViewerWindow() {
   const [compareRightImages, setCompareRightImages] = useState<string[]>([]);
   const [compareRightId, setCompareRightId] = useState('');
   const [compareSwapped, setCompareSwapped] = useState(false);
+  // Which pair the compare slots hold once BOTH are extracted ('' while extracting).
+  // The page check waits for this to match the pair on screen; otherwise, in the
+  // render where a new pair is picked, the old pair's images are still loaded and
+  // the check would start against slots that are about to be replaced.
+  const [compareLoadedKey, setCompareLoadedKey] = useState('');
 
   // Start compare mode: extract both files from playlist indices. "Left" file
   // is compareLeftIndex when set (pick-two or Explorer-launched) or
@@ -998,6 +1003,7 @@ function ViewerWindow() {
     setCompareLeftId('');
     setCompareRightId('');
     setCompareSwapped(false);
+    setCompareLoadedKey('');
 
     (async () => {
       try {
@@ -1010,6 +1016,9 @@ function ViewerWindow() {
         if (!ps.compareMode) return;
         setCompareRightImages(rightResult.images);
         setCompareRightId(rightResult.extractionId ?? '');
+        if (rightResult.images.length > 0 && leftResult.images.length > 0) {
+          setCompareLoadedKey(`${leftFile.fullPath}\n${rightFile.fullPath}`);
+        }
       } catch (err) {
         console.error('Compare extraction failed:', err);
       }
@@ -1738,12 +1747,12 @@ function ViewerWindow() {
   const compareLeftFile = ps.files[compareLeftFileIdx] ?? null;
   const compareRightFile = ps.compareFileIndex !== null ? (ps.files[ps.compareFileIndex] ?? null) : null;
   // Compare 2 summary: page check over the two extracted compare slots. Runs once
-  // both sides are extracted; a new pair restarts it, a swap does not (the box
-  // mirrors the result instead).
+  // both sides of THIS pair are extracted (compareLoadedKey); a new pair restarts
+  // it, a swap does not (the box mirrors the result instead).
   const compareLeftPath = compareLeftFile?.fullPath ?? '';
   const compareRightPath = compareRightFile?.fullPath ?? '';
   const pageCheck = usePageCheck({
-    active: ps.compareMode && compareLeftImages.length > 0 && compareRightImages.length > 0,
+    active: ps.compareMode && compareLoadedKey === `${compareLeftPath}\n${compareRightPath}`,
     leftSlot: 'compare-left',
     rightSlot: 'compare-right',
     leftPath: compareLeftPath,

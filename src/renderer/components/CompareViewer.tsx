@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
 import CompareSummary, { DELETE_RED, KEEP_GREEN_DARK, KEEP_GREEN_LIGHT, MARK_ORANGE } from './CompareSummary';
 import { listDifferences, differenceAt, type CheckState, type SideFacts, type Side } from '../lib/compare-logic';
+import type { Offset } from '../lib/summary-position';
 
 interface CompareViewerProps {
   leftImages: string[];
@@ -16,6 +17,8 @@ interface CompareViewerProps {
   darkMode: boolean;
   summaryOpen: boolean;            // Compare 2 summary: full box (true) or pill (false)
   onToggleSummary: () => void;
+  summaryOffset: Offset;           // where the summary was dragged to (shared by box and pill)
+  onSummaryMoved: (o: Offset) => void;
   onDeleteLeft?: () => void;
   onDeleteRight?: () => void;
   onSwap?: () => void;
@@ -67,7 +70,7 @@ export default function CompareViewer(props: CompareViewerProps) {
     leftImages, leftExtractionId, leftName,
     rightImages, rightExtractionId, rightName,
     darkMode, onDeleteLeft, onDeleteRight, onSwap, onExit,
-    check, leftFacts, rightFacts, summaryOpen, onToggleSummary,
+    check, leftFacts, rightFacts, summaryOpen, onToggleSummary, summaryOffset, onSummaryMoved,
   } = props;
 
   const [leftPage, setLeftPage] = useState(0);
@@ -196,6 +199,14 @@ export default function CompareViewer(props: CompareViewerProps) {
         onToggleSummary();
         return;
       }
+      // , and . step through the page differences (the < > keys, like the ‹ › buttons).
+      if ((e.key === ',' || e.key === '.') && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const el = document.activeElement;
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return;
+        e.preventDefault();
+        stepDiff(e.key === ',' ? -1 : 1);
+        return;
+      }
       // F11 handled by Electron menu bar accelerator — don't duplicate here
       // Sync toggle moved to MIDDLE-CLICK (see the container's onMouseDown). Ctrl+I
       // is now the global Immerse toggle, so it must NOT be captured here anymore.
@@ -229,7 +240,7 @@ export default function CompareViewer(props: CompareViewerProps) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit, onToggleSummary]);
+  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit, onToggleSummary, stepDiff]);
 
   // Controls auto-hide
   const handleMouseMove = useCallback(() => {
@@ -383,6 +394,9 @@ export default function CompareViewer(props: CompareViewerProps) {
         onHoverDelete={setDeleteHover}
         leftName={leftName}
         rightName={rightName}
+        offset={summaryOffset}
+        onMoved={onSummaryMoved}
+        onToggleOpen={onToggleSummary}
       />
 
       {/* Shared controls bar — absolute overlay, shows on mouse move */}

@@ -2,7 +2,8 @@
 // facts, the suggested Delete, and the filenames — or, when collapsed (Tab), a
 // one-line pill with only what differs. Design: vault "Compare Summary Spec.md" §4–§5.
 
-import React from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { clampOffset, movedEnough, type Offset } from '../lib/summary-position';
 import {
   summaryLine, decideKeep, pageAllowance, typicalPage, formatLocalDate, nameDiff, stepLabel, SHARPER_PERCENT,
   type CheckState, type SideFacts, type Side, type Difference,
@@ -25,6 +26,9 @@ export interface CompareSummaryProps {
   onHoverDelete: (side: Side | null) => void;
   leftName: string;                    // playlist names, shown until the facts arrive (or if they never do)
   rightName: string;
+  offset: Offset;                      // saved spot, relative to home (box and pill share it)
+  onMoved: (o: Offset) => void;        // called once when a drag ends
+  onToggleOpen: () => void;            // double-click on empty space: box <-> pill
 }
 
 export const DELETE_RED = '#ef1f1f';
@@ -51,6 +55,66 @@ type Winner = Side | 'same' | 'close' | null;   // close = differs but not by en
 export default function CompareSummary(props: CompareSummaryProps) {
   const { check, left, right, leftPageCount, rightPageCount, open, darkMode, onJump, diffs, currentDiff, onStep, onDelete, deleteHover: hover, onHoverDelete } = props;
   const setHoverBoth = onHoverDelete;
+
+  // ---- moving: drag from any empty spot; double-click an empty spot to shrink / grow ----
+  // `shown` is the offset on screen: the saved spot clamped into the compare area, or the
+  // live spot while dragging. It is only saved (onMoved) when the drag ends.
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const [shown, setShown] = useState<Offset>(props.offset);
+  const shownRef = useRef<Offset>(props.offset);
+  shownRef.current = shown;
+  const drag = useRef<{ id: number; sx: number; sy: number; start: Offset; moving: boolean } | null>(null);
+  const justDragged = useRef(false);
+  const fit = useCallback((o: Offset): Offset => {
+    const el = rootRef.current;
+    const area = el?.offsetParent as HTMLElement | null | undefined;
+    if (!el || !area) return o;
+    const r = el.getBoundingClientRect();
+    const a = area.getBoundingClientRect();
+    const home = { left: r.left - shownRef.current.x, top: r.top - shownRef.current.y, width: r.width, height: r.height };
+    return clampOffset(o, home, { left: a.left, top: a.top, width: a.width, height: a.height });
+  }, []);
+  const savedRef = useRef(props.offset);
+  savedRef.current = props.offset;
+  useLayoutEffect(() => { if (!drag.current?.moving) setShown(fit(props.offset)); }, [fit, props.offset.x, props.offset.y, open]);
+  useEffect(() => {
+    const onResize = () => setShown(fit(savedRef.current));
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [fit]);
+  const onEmpty = (t: EventTarget) => !(t instanceof Element && t.closest('button, a, input'));
+  const moveHandlers = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      justDragged.current = false;
+      if (e.button !== 0 || !onEmpty(e.target)) return;
+      drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, start: shownRef.current, moving: false };
+      // Capture now, not once the drag starts: a fast first move can already be outside the box.
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = drag.current;
+      if (!d || d.id !== e.pointerId) return;
+      const dx = e.clientX - d.sx, dy = e.clientY - d.sy;
+      if (!d.moving) {
+        if (!movedEnough(dx, dy)) return;
+        d.moving = true;
+      }
+      setShown(fit({ x: d.start.x + dx, y: d.start.y + dy }));
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = drag.current;
+      drag.current = null;
+      if (!d || d.id !== e.pointerId || !d.moving) return;
+      justDragged.current = true;
+      props.onMoved(shownRef.current);
+    },
+    onPointerCancel: () => { drag.current = null; },
+    onDoubleClick: (e: React.MouseEvent<HTMLDivElement>) => {
+      if (justDragged.current || !onEmpty(e.target)) return;
+      props.onToggleOpen();
+    },
+  };
+  const moveStyle: React.CSSProperties = { transform: `translate(${shown.x}px, ${shown.y}px)` };
 
   const green = darkMode ? KEEP_GREEN_DARK : KEEP_GREEN_LIGHT;
   const orange = darkMode ? '#fbbf24' : '#b45309';
@@ -140,6 +204,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
       <button
         type="button"
         tabIndex={-1}
+        title=""
         onClick={() => onDelete(side)}
         onMouseEnter={() => setHoverBoth(side)}
         onMouseLeave={() => setHoverBoth(null)}
@@ -182,7 +247,8 @@ export default function CompareSummary(props: CompareSummaryProps) {
     if (sizeWinner === 'left' || sizeWinner === 'right') bits.push({ text: sizeWinner === 'left' ? `${L_ARROW} bigger` : `bigger ${R_ARROW}` });
     if (namesDiffer) bits.push({ text: 'names differ' });
     return (
-      <div className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 flex items-center gap-3 rounded-full border px-3 py-1.5 text-xs ${panel}`}>
+      <div ref={rootRef} {...moveHandlers} style={moveStyle} title="Drag to move · Double-click for the full summary (Tab)"
+        className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 flex items-center gap-3 rounded-full border px-3 py-1.5 text-xs select-none cursor-grab active:cursor-grabbing ${panel}`}>
         {deleteButton('left', true)}
         <span className="whitespace-nowrap tabular-nums">
           {bits.map((b, i) => (
@@ -197,13 +263,14 @@ export default function CompareSummary(props: CompareSummaryProps) {
   // ---- full box ----
   const grid = 'grid grid-cols-[1fr_130px_1fr] gap-x-3.5';
   return (
-    <div className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 w-[533px] max-w-[90%] rounded-[10px] border px-[18px] py-3.5 flex flex-col gap-3 ${panel}`}>
+    <div ref={rootRef} {...moveHandlers} style={moveStyle} title="Drag to move · Double-click to shrink (Tab)"
+      className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 w-[533px] max-w-[90%] rounded-[10px] border px-[18px] py-3.5 flex flex-col gap-3 select-none cursor-grab active:cursor-grabbing ${panel}`}>
       <div className="text-center text-[13px] font-semibold leading-normal" style={{ color: lineColor }}>
         {lineParts.map((p, i) => {
           const jump = p.jump;
           if (!jump) return <React.Fragment key={i}>{p.text}</React.Fragment>;
           return (
-            <button key={i} type="button" tabIndex={-1} onClick={() => onJump(jump.left, jump.right)}
+            <button key={i} type="button" tabIndex={-1} title="Show these pages" onClick={() => onJump(jump.left, jump.right)}
               className="font-bold underline underline-offset-[3px] hover:opacity-80" style={{ color: lineColor }}>{p.text}</button>
           );
         })}
@@ -211,10 +278,10 @@ export default function CompareSummary(props: CompareSummaryProps) {
 
       {diffs.length > 0 && (
         <div className="flex items-center justify-center gap-2.5 text-xs" style={{ color: muted }}>
-          <button type="button" tabIndex={-1} aria-label="Previous difference" onClick={() => onStep(-1)}
+          <button type="button" tabIndex={-1} aria-label="Previous difference" title="Previous difference ( , )" onClick={() => onStep(-1)}
             className={`w-7 h-6 rounded-md border ${darkMode ? 'bg-zinc-800 border-zinc-700 hover:bg-zinc-700' : 'bg-zinc-100 border-zinc-300 hover:bg-zinc-200'}`}>‹</button>
           <span className="min-w-[120px] text-center tabular-nums">{stepLabel(diffs, currentDiff)}</span>
-          <button type="button" tabIndex={-1} aria-label="Next difference" onClick={() => onStep(1)}
+          <button type="button" tabIndex={-1} aria-label="Next difference" title="Next difference ( . )" onClick={() => onStep(1)}
             className={`w-7 h-6 rounded-md border ${darkMode ? 'bg-zinc-800 border-zinc-700 hover:bg-zinc-700' : 'bg-zinc-100 border-zinc-300 hover:bg-zinc-200'}`}>›</button>
         </div>
       )}

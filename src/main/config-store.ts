@@ -40,6 +40,7 @@ export interface AppConfig {
   beepPitch: number;
   thumbListEnabled: boolean;
   compareSummaryOpen: boolean;   // Compare 2 summary box full (true) or pill (false); route 1, saved on change
+  compareSummaryOffset: { x: number; y: number };  // Compare 2 summary dragged away from its home spot (px); route 1, saved on drop
   thumbLayout: 'small' | 'large' | 'cover';
 }
 // NOTE: `doubleSpaceKeeps` / `doubleSpaceMs` were removed in session 15 (the
@@ -75,6 +76,7 @@ const DEFAULT_CONFIG: AppConfig = {
   beepPitch: 600,
   thumbListEnabled: false,
   compareSummaryOpen: true,
+  compareSummaryOffset: { x: 0, y: 0 },
   thumbLayout: 'small' as const,
 };
 

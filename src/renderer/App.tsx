@@ -3,6 +3,7 @@ import { FileInfo } from './lib/types';
 import { mirrorState, pairOnScreen, type SideFacts, type CheckState } from './lib/compare-logic';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
+import { readSavedOffset, type Offset } from './lib/summary-position';
 import { usePageCheck } from './hooks/usePageCheck';
 import CbzViewer, { type ViewMode } from './components/CbzViewer';
 import DeletePagePrompt, { type DeletePick } from './components/DeletePagePrompt';
@@ -216,6 +217,7 @@ function usePlaylistState() {
   // route, including the window X — see the persistence-routes gotcha.
   const [thumbListEnabled, setThumbListEnabledState] = useState(false);
   const [compareSummaryOpen, setCompareSummaryOpenState] = useState(true);
+  const [compareSummaryOffset, setCompareSummaryOffsetState] = useState<Offset>({ x: 0, y: 0 });
   const [thumbLayout, setThumbLayoutState] = useState<'small' | 'large' | 'cover'>('small');
   const [renamingIndex, setRenamingIndex] = useState<number | null>(null);
   const currentIndexRef = useRef(0);
@@ -272,6 +274,11 @@ function usePlaylistState() {
       if (cfg.minLogSessionMinutes !== undefined) setMinLogSessionMinutes(cfg.minLogSessionMinutes);
       if (cfg.thumbListEnabled !== undefined) setThumbListEnabledState(cfg.thumbListEnabled);
       if (cfg.compareSummaryOpen !== undefined) setCompareSummaryOpenState(cfg.compareSummaryOpen);
+      {
+        const saved = readSavedOffset(cfg.compareSummaryOffset);
+        setCompareSummaryOffsetState(saved.offset);
+        if (saved.problem) addLog('Compare summary position in settings was unreadable; it starts at its home spot.', 'text-amber-400', '⚠️');
+      }
       if (cfg.thumbLayout) setThumbLayoutState(cfg.thumbLayout);
       setConfigLoaded(true);
     });
@@ -297,6 +304,11 @@ function usePlaylistState() {
     setCompareSummaryOpenState(next);
     window.electronAPI?.saveUiState?.({ compareSummaryOpen: next });
   }, [compareSummaryOpen]);
+  // Compare 2 summary position: saved once per drag (on drop), same route as the toggle.
+  const moveCompareSummary = useCallback((o: Offset) => {
+    setCompareSummaryOffsetState(o);
+    window.electronAPI?.saveUiState?.({ compareSummaryOffset: o });
+  }, []);
   const setThumbLayout = useCallback((v: 'small' | 'large' | 'cover') => {
     setThumbLayoutState(v);
     window.electronAPI?.saveUiState?.({ thumbLayout: v });
@@ -905,7 +917,7 @@ function usePlaylistState() {
     paneDark, setPaneDark, viewerDark, setViewerDark, isDocked,
     immerseEnabled, setImmerseEnabled,
     thumbListEnabled, setThumbListEnabled, thumbLayout, setThumbLayout,
-    compareSummaryOpen, toggleCompareSummary,
+    compareSummaryOpen, toggleCompareSummary, compareSummaryOffset, moveCompareSummary,
     setThumbListEnabledState, setThumbLayoutState,
     renamingIndex, setRenamingIndex, startRenaming, handleRename,
     handleSort, isProcessing,
@@ -1811,6 +1823,8 @@ function ViewerWindow() {
             rightFacts={compareSwapped ? pageCheck.left : pageCheck.right}
             darkMode={darkMode}
             summaryOpen={ps.compareSummaryOpen}
+            summaryOffset={ps.compareSummaryOffset}
+            onSummaryMoved={ps.moveCompareSummary}
             onToggleSummary={ps.toggleCompareSummary}
             onSwap={() => setCompareSwapped(s => !s)}
             onDeleteLeft={async () => {

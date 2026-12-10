@@ -69,6 +69,7 @@ export function getShortcutGroups(categories: CategoryLike[]): ShortcutGroup[] {
     ['Compare mode', [
       ['Middle-click', 'Toggle page-sync between the two files'],
       ['Ctrl+Shift+F', 'Cycle fit mode'],
+      ['Tab', 'Show / hide the compare summary'],
     ]],
     ['Repack mode', [
       ['Click', 'Select that page (red); replaces the selection'],

@@ -39,6 +39,7 @@ export interface AppConfig {
   beepVolume: number;
   beepPitch: number;
   thumbListEnabled: boolean;
+  compareSummaryOpen: boolean;   // Compare 2 summary box full (true) or pill (false); route 1, saved on change
   thumbLayout: 'small' | 'large' | 'cover';
 }
 // NOTE: `doubleSpaceKeeps` / `doubleSpaceMs` were removed in session 15 (the
@@ -73,6 +74,7 @@ const DEFAULT_CONFIG: AppConfig = {
   beepVolume: 0.15,
   beepPitch: 600,
   thumbListEnabled: false,
+  compareSummaryOpen: true,
   thumbLayout: 'small' as const,
 };
 

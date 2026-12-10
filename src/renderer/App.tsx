@@ -214,6 +214,7 @@ function usePlaylistState() {
   // per-session reading mode). Persisted on change so it survives any exit
   // route, including the window X — see the persistence-routes gotcha.
   const [thumbListEnabled, setThumbListEnabledState] = useState(false);
+  const [compareSummaryOpen, setCompareSummaryOpenState] = useState(true);
   const [thumbLayout, setThumbLayoutState] = useState<'small' | 'large' | 'cover'>('small');
   const [renamingIndex, setRenamingIndex] = useState<number | null>(null);
   const currentIndexRef = useRef(0);
@@ -269,6 +270,7 @@ function usePlaylistState() {
       if (cfg.writeLogsEnabled !== undefined) setWriteLogsEnabled(cfg.writeLogsEnabled);
       if (cfg.minLogSessionMinutes !== undefined) setMinLogSessionMinutes(cfg.minLogSessionMinutes);
       if (cfg.thumbListEnabled !== undefined) setThumbListEnabledState(cfg.thumbListEnabled);
+      if (cfg.compareSummaryOpen !== undefined) setCompareSummaryOpenState(cfg.compareSummaryOpen);
       if (cfg.thumbLayout) setThumbLayoutState(cfg.thumbLayout);
       setConfigLoaded(true);
     });
@@ -287,6 +289,13 @@ function usePlaylistState() {
     setThumbListEnabledState(v);
     window.electronAPI?.saveUiState?.({ thumbListEnabled: v });
   }, []);
+  // Compare 2 summary full/pill: same route as Thumb List (survives an X-close).
+  // No side effect inside a setState updater: Strict Mode runs updaters twice.
+  const toggleCompareSummary = useCallback(() => {
+    const next = !compareSummaryOpen;
+    setCompareSummaryOpenState(next);
+    window.electronAPI?.saveUiState?.({ compareSummaryOpen: next });
+  }, [compareSummaryOpen]);
   const setThumbLayout = useCallback((v: 'small' | 'large' | 'cover') => {
     setThumbLayoutState(v);
     window.electronAPI?.saveUiState?.({ thumbLayout: v });
@@ -895,6 +904,7 @@ function usePlaylistState() {
     paneDark, setPaneDark, viewerDark, setViewerDark, isDocked,
     immerseEnabled, setImmerseEnabled,
     thumbListEnabled, setThumbListEnabled, thumbLayout, setThumbLayout,
+    compareSummaryOpen, toggleCompareSummary,
     setThumbListEnabledState, setThumbLayoutState,
     renamingIndex, setRenamingIndex, startRenaming, handleRename,
     handleSort, isProcessing,
@@ -1760,6 +1770,8 @@ function ViewerWindow() {
             rightFileSize={compareSwapped ? compareLeftFile?.sizeBytes : compareRightFile?.sizeBytes}
             rightCreatedDate={compareSwapped ? compareLeftFile?.createdDate : compareRightFile?.createdDate}
             darkMode={darkMode}
+            summaryOpen={ps.compareSummaryOpen}
+            onToggleSummary={ps.toggleCompareSummary}
             onSwap={() => setCompareSwapped(s => !s)}
             onDeleteLeft={async () => {
               const fileToDelete = compareSwapped ? compareRightFile : compareLeftFile;

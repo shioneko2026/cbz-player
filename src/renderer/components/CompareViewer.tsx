@@ -12,6 +12,8 @@ interface CompareViewerProps {
   rightFileSize?: number;
   rightCreatedDate?: string;
   darkMode: boolean;
+  summaryOpen: boolean;            // Compare 2 summary: full box (true) or pill (false)
+  onToggleSummary: () => void;
   onDeleteLeft?: () => void;
   onDeleteRight?: () => void;
   onSwap?: () => void;

@@ -1,5 +1,5 @@
-// Compare 2 summary position: the box and the pill share one offset from their home spot
-// (centred, near the top of the compare area). Import-free so node --test can check it.
+// Compare 2 summary position: the box's offset from its home spot (centred, near the top
+// of the compare area). Import-free so node --test can check it.
 
 export interface Offset { x: number; y: number }
 export interface Rect { left: number; top: number; width: number; height: number }

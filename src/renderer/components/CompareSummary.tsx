@@ -1,6 +1,7 @@
 // Compare 2 summary on the centre divider: the page-check line, the side-by-side
-// facts, the suggested Delete, and the filenames — or, when collapsed (Tab), a
-// one-line pill with only what differs. Design: vault "Compare Summary Spec.md" §4–§5.
+// facts, the suggested Delete, and the filenames. Always the full box (the one-line
+// pill was removed 2026-12-10 at Shio's request); it can be dragged. Design: vault
+// "Compare Summary Spec.md" §4–§5.
 
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { clampOffset, movedEnough, type Offset } from '../lib/summary-position';
@@ -15,7 +16,6 @@ export interface CompareSummaryProps {
   right: SideFacts | null;
   leftPageCount: number;
   rightPageCount: number;
-  open: boolean;
   darkMode: boolean;
   onJump: (l: number | null, r: number | null) => void;
   diffs: Difference[];
@@ -26,9 +26,8 @@ export interface CompareSummaryProps {
   onHoverDelete: (side: Side | null) => void;
   leftName: string;                    // playlist names, shown until the facts arrive (or if they never do)
   rightName: string;
-  offset: Offset;                      // saved spot, relative to home (box and pill share it)
+  offset: Offset;                      // saved spot, relative to home
   onMoved: (o: Offset) => void;        // called once when a drag ends
-  onToggleOpen: () => void;            // double-click on empty space: box <-> pill
 }
 
 export const DELETE_RED = '#ef1f1f';
@@ -53,10 +52,10 @@ function sizePair(a: number, b: number): [string, string] {
 type Winner = Side | 'same' | 'close' | null;   // close = differs but not by enough to win
 
 export default function CompareSummary(props: CompareSummaryProps) {
-  const { check, left, right, leftPageCount, rightPageCount, open, darkMode, onJump, diffs, currentDiff, onStep, onDelete, deleteHover: hover, onHoverDelete } = props;
+  const { check, left, right, leftPageCount, rightPageCount, darkMode, onJump, diffs, currentDiff, onStep, onDelete, deleteHover: hover, onHoverDelete } = props;
   const setHoverBoth = onHoverDelete;
 
-  // ---- moving: drag from any empty spot; double-click an empty spot to shrink / grow ----
+  // ---- moving: drag the box from any empty spot ----
   // `shown` is the offset on screen: the saved spot clamped into the compare area, or the
   // live spot while dragging. It is only saved (onMoved) when the drag ends.
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -64,7 +63,6 @@ export default function CompareSummary(props: CompareSummaryProps) {
   const shownRef = useRef<Offset>(props.offset);
   shownRef.current = shown;
   const drag = useRef<{ id: number; sx: number; sy: number; start: Offset; moving: boolean } | null>(null);
-  const justDragged = useRef(false);
   const fit = useCallback((o: Offset): Offset => {
     const el = rootRef.current;
     const area = el?.offsetParent as HTMLElement | null | undefined;
@@ -76,7 +74,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
   }, []);
   const savedRef = useRef(props.offset);
   savedRef.current = props.offset;
-  useLayoutEffect(() => { if (!drag.current?.moving) setShown(fit(props.offset)); }, [fit, props.offset.x, props.offset.y, open]);
+  useLayoutEffect(() => { if (!drag.current?.moving) setShown(fit(props.offset)); }, [fit, props.offset.x, props.offset.y]);
   useEffect(() => {
     const onResize = () => setShown(fit(savedRef.current));
     window.addEventListener('resize', onResize);
@@ -85,7 +83,6 @@ export default function CompareSummary(props: CompareSummaryProps) {
   const onEmpty = (t: EventTarget) => !(t instanceof Element && t.closest('button, a, input'));
   const moveHandlers = {
     onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-      justDragged.current = false;
       if (e.button !== 0 || !onEmpty(e.target)) return;
       drag.current = { id: e.pointerId, sx: e.clientX, sy: e.clientY, start: shownRef.current, moving: false };
       // Capture now, not once the drag starts: a fast first move can already be outside the box.
@@ -105,14 +102,9 @@ export default function CompareSummary(props: CompareSummaryProps) {
       const d = drag.current;
       drag.current = null;
       if (!d || d.id !== e.pointerId || !d.moving) return;
-      justDragged.current = true;
       props.onMoved(shownRef.current);
     },
     onPointerCancel: () => { drag.current = null; },
-    onDoubleClick: (e: React.MouseEvent<HTMLDivElement>) => {
-      if (justDragged.current || !onEmpty(e.target)) return;
-      props.onToggleOpen();
-    },
   };
   const moveStyle: React.CSSProperties = { transform: `translate(${shown.x}px, ${shown.y}px)` };
 
@@ -155,7 +147,6 @@ export default function CompareSummary(props: CompareSummaryProps) {
   })();
   const names = facts ? nameDiff(facts.left.name, facts.right.name)
     : (props.leftName && props.rightName ? nameDiff(props.leftName, props.rightName) : null);
-  const namesDiffer = !!names && (names.left.some(s => s.differs) || names.right.some(s => s.differs));
 
   // ---- pieces ----
   const label = (text: string, w: Winner) => {
@@ -192,7 +183,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
     );
   };
 
-  const deleteButton = (side: Side, small?: boolean) => {
+  const deleteButton = (side: Side) => {
     const isDelete = deleteSide === side;
     const isKeep = deleteSide !== null && !isDelete;
     const style: React.CSSProperties = isDelete
@@ -208,7 +199,7 @@ export default function CompareSummary(props: CompareSummaryProps) {
         onClick={() => onDelete(side)}
         onMouseEnter={() => setHoverBoth(side)}
         onMouseLeave={() => setHoverBoth(null)}
-        className={`rounded-md transition-shadow ${small ? 'px-2.5 py-0.5 text-xs' : 'px-3.5 py-1.5 text-[13px]'}`}
+        className="rounded-md transition-shadow px-3.5 py-1.5 text-[13px]"
         style={style}
       >Delete {side === 'left' ? 'Left' : 'Right'}</button>
     );
@@ -234,36 +225,10 @@ export default function CompareSummary(props: CompareSummaryProps) {
     ? 'bg-zinc-950/90 border-zinc-700 text-zinc-200 shadow-[0_8px_30px_rgba(0,0,0,.6)]'
     : 'bg-white/95 border-zinc-300 text-zinc-800 shadow-[0_8px_30px_rgba(0,0,0,.18)]';
 
-  // ---- pill (Tab) ----
-  if (!open) {
-    const bits: { text: string; color?: string }[] = [];
-    if (check.status === 'checking') bits.push({ text: 'checking…' });
-    else if (check.status === 'failed') bits.push({ text: 'check failed', color: failedRed });
-    else if (check.result.kind === 'identical') bits.push({ text: 'same pages' });
-    else if (check.result.kind === 'edition') bits.push({ text: 'different edition' });
-    else bits.push({ text: diffs.length === 1 ? '1 page difference' : `${diffs.length} page differences`, color: orange });
-    if (leftPageCount !== rightPageCount) bits.push({ text: `${leftPageCount} ≠ ${rightPageCount} pages` });
-    if (resWinner === 'left' || resWinner === 'right') bits.push({ text: resWinner === 'left' ? `${L_ARROW} sharper` : `sharper ${R_ARROW}`, color: green });
-    if (sizeWinner === 'left' || sizeWinner === 'right') bits.push({ text: sizeWinner === 'left' ? `${L_ARROW} bigger` : `bigger ${R_ARROW}` });
-    if (namesDiffer) bits.push({ text: 'names differ' });
-    return (
-      <div ref={rootRef} {...moveHandlers} style={moveStyle} title="Drag to move · Double-click for the full summary (Tab)"
-        className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 flex items-center gap-3 rounded-full border px-3 py-1.5 text-xs select-none cursor-grab active:cursor-grabbing ${panel}`}>
-        {deleteButton('left', true)}
-        <span className="whitespace-nowrap tabular-nums">
-          {bits.map((b, i) => (
-            <React.Fragment key={i}>{i > 0 && <span style={{ color: faint }}> | </span>}<span style={b.color ? { color: b.color } : undefined}>{b.text}</span></React.Fragment>
-          ))}
-        </span>
-        {deleteButton('right', true)}
-      </div>
-    );
-  }
-
   // ---- full box ----
   const grid = 'grid grid-cols-[1fr_130px_1fr] gap-x-3.5';
   return (
-    <div ref={rootRef} {...moveHandlers} style={moveStyle} title="Drag to move · Double-click to shrink (Tab)"
+    <div ref={rootRef} {...moveHandlers} style={moveStyle} title="Drag to move"
       className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 w-[533px] max-w-[90%] rounded-[10px] border px-[18px] py-3.5 flex flex-col gap-3 select-none cursor-grab active:cursor-grabbing ${panel}`}>
       <div className="text-center text-[13px] font-semibold leading-normal" style={{ color: lineColor }}>
         {lineParts.map((p, i) => {

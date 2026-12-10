@@ -15,9 +15,7 @@ interface CompareViewerProps {
   leftFacts: SideFacts | null;
   rightFacts: SideFacts | null;
   darkMode: boolean;
-  summaryOpen: boolean;            // Compare 2 summary: full box (true) or pill (false)
-  onToggleSummary: () => void;
-  summaryOffset: Offset;           // where the summary was dragged to (shared by box and pill)
+  summaryOffset: Offset;           // where the summary box was dragged to
   onSummaryMoved: (o: Offset) => void;
   onDeleteLeft?: () => void;
   onDeleteRight?: () => void;
@@ -70,7 +68,7 @@ export default function CompareViewer(props: CompareViewerProps) {
     leftImages, leftExtractionId, leftName,
     rightImages, rightExtractionId, rightName,
     darkMode, onDeleteLeft, onDeleteRight, onSwap, onExit,
-    check, leftFacts, rightFacts, summaryOpen, onToggleSummary, summaryOffset, onSummaryMoved,
+    check, leftFacts, rightFacts, summaryOffset, onSummaryMoved,
   } = props;
 
   const [leftPage, setLeftPage] = useState(0);
@@ -190,15 +188,6 @@ export default function CompareViewer(props: CompareViewerProps) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { onExit?.(); return; }
-      // Tab: full summary box <-> pill. Not while typing in a text box (playlist
-      // search), and preventDefault so it never moves keyboard focus.
-      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        const el = document.activeElement;
-        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return;
-        e.preventDefault();
-        onToggleSummary();
-        return;
-      }
       // , and . step through the page differences (the < > keys, like the ‹ › buttons).
       if ((e.key === ',' || e.key === '.') && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const el = document.activeElement;
@@ -240,7 +229,7 @@ export default function CompareViewer(props: CompareViewerProps) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit, onToggleSummary, stepDiff]);
+  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit, stepDiff]);
 
   // Controls auto-hide
   const handleMouseMove = useCallback(() => {
@@ -383,7 +372,6 @@ export default function CompareViewer(props: CompareViewerProps) {
         right={rightFacts}
         leftPageCount={leftTotal}
         rightPageCount={rightTotal}
-        open={summaryOpen}
         darkMode={darkMode}
         onJump={jumpTo}
         diffs={diffs}
@@ -396,20 +384,10 @@ export default function CompareViewer(props: CompareViewerProps) {
         rightName={rightName}
         offset={summaryOffset}
         onMoved={onSummaryMoved}
-        onToggleOpen={onToggleSummary}
       />
 
       {/* Shared controls bar — absolute overlay, shows on mouse move */}
       <div className={`flex-shrink-0 ${controlsBg} ${controlsText}`}>
-        {/* Filenames stacked — only with the pill; the full summary box shows them itself */}
-        {!summaryOpen && (
-          <div className="flex justify-center px-4 py-1">
-            <div className={`text-left max-w-[70%] ${darkMode ? 'text-zinc-500' : 'text-zinc-500'}`}>
-              <div className="text-[10px] leading-tight break-words">◀ {leftName}</div>
-              <div className="text-[10px] leading-tight break-words">▶ {rightName}</div>
-            </div>
-          </div>
-        )}
         {/* Controls row */}
         <div className="flex items-center justify-center gap-4 px-4 py-1.5">
           <button onClick={onSwap} className={btnBase} title="Swap sides">⇄ Swap</button>
@@ -426,7 +404,6 @@ export default function CompareViewer(props: CompareViewerProps) {
             <span className="text-xs tabular-nums w-10 text-center">{Math.round(zoom * 100)}%</span>
             <button onClick={() => setZoom(z => Math.min(z + 0.25, 5))} className={btnBase}>+</button>
           </div>
-          <button onClick={onToggleSummary} className={`${btnBase} ${summaryOpen ? btnActive : ''}`} title="Full summary or one-line pill (Tab)">Summary</button>
           <button onClick={onExit} className={`${btnBase} text-red-400`} title="Exit compare mode (Escape)">✕ Exit Compare</button>
         </div>
       </div>

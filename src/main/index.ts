@@ -7,6 +7,7 @@ import sevenBin from '7zip-bin';
 import { createViewerWindow, createPlaylistWindow, getViewerWindow, getPlaylistWindow, getWindowBounds, sendToAll, setImmerseEnabled, destroyAllBlackouts } from './window-manager';
 import { scanForCbzFiles, getFileInfoFromPaths, detectSortDestination, ensureSortFolders, sortFile, unsortFile, moveToHolding, cleanupHoldingSubfolder, listStrandedHoldingFiles, HOLDING_DIR_NAME, renameFile, resolveCategoryBasePath, DEFAULT_CATEGORIES, SUPPORTED_ARCHIVE_EXTS } from './file-operations';
 import { loadConfig, saveConfig } from './config-store';
+import { computeSideFacts, getComparePageBytes } from './compare-facts';
 import { extractCbz, cleanupTemp, cleanupSlot, resolveImage, getSlotSources, getSlotNames, getSlotTopLevelFolder, hasSlot, getSlotDebugInfo, type ImageSource } from './cbz-extractor';
 import { requestThumb, cancelThumb, clearCache as clearThumbCache, getCacheStats as getThumbCacheStats, getCacheDir as getThumbCacheDir, initThumbCache, setRendererConverter } from './thumbnail-service';
 import { saveSessionLog, appendReadingLine, type ReadingLine } from './session-logger';
@@ -741,6 +742,11 @@ app.whenReady().then(() => {
       return { images: [], imageNames: [], extractionId: null, topLevelFolder: '', error: err.message ?? 'Extraction failed' };
     }
   });
+
+  // ─── Compare 2 summary ─────────────────────────────────────────────────────
+  // Errors are thrown on purpose: the renderer shows them in the summary box.
+  ipcMain.handle('compare:facts', (_event, slot: string, filePath: string) => computeSideFacts(slot, filePath));
+  ipcMain.handle('compare:page-bytes', (_event, slot: string, index: number) => getComparePageBytes(slot, index));
 
   ipcMain.handle('cbz:cleanup', async (_event, slot?: string) => {
     if (slot) cleanupSlot(slot);

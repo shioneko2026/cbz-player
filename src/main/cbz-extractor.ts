@@ -20,6 +20,7 @@ interface SlotData {
   names: string[];              // basename per page, for display/repack
   relativePaths: string[];      // original intra-archive paths, for topLevelFolder detection
   topLevelFolder: string;
+  modified: (Date | null)[];    // each page's modified date inside the archive, page order (Compare 2 "packed" date)
 }
 
 const slotData = new Map<string, SlotData>();
@@ -62,7 +63,11 @@ function shortId(): string {
 
 export type ProgressCallback = (percent: number, status: string) => void;
 
-type RawEntry = { name: string; data: Buffer };
+type RawEntry = { name: string; data: Buffer; modified: Date | null };
+
+function validDate(d: Date | null | undefined): Date | null {
+  return d && !isNaN(d.getTime()) ? d : null;
+}
 
 /**
  * Extract a ZIP fully into memory via yauzl.fromBuffer. Operates on the
@@ -90,7 +95,7 @@ async function extractZipFromBuffer(archiveBuffer: Buffer): Promise<RawEntry[]> 
           const chunks: Buffer[] = [];
           readStream.on('data', (chunk: Buffer) => chunks.push(chunk));
           readStream.on('end', () => {
-            results.push({ name: entry.fileName, data: Buffer.concat(chunks) });
+            results.push({ name: entry.fileName, data: Buffer.concat(chunks), modified: validDate(entry.getLastModDate()) });
             zipFile.readEntry();
           });
           readStream.on('error', reject);
@@ -120,7 +125,8 @@ async function extractRarFromBuffer(archiveBuffer: Buffer): Promise<RawEntry[]> 
     const name = file.fileHeader.name;
     if (!isImageFile(name)) continue;
     if (file.extraction) {
-      results.push({ name, data: Buffer.from(file.extraction) });
+      // node-unrar-js gives the DOS time as a local 'YYYY-MM-DDTHH:MM:SS.000' string (no zone).
+      results.push({ name, data: Buffer.from(file.extraction), modified: validDate(new Date(file.fileHeader.time)) });
     }
   }
   return results;
@@ -253,17 +259,20 @@ export async function extractCbz(
   let sources: ImageSource[];
   let names: string[];
   let relativePaths: string[];
+  let modified: (Date | null)[];
 
   if (memoryEntries) {
     memoryEntries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
     sources = memoryEntries.map(e => ({ memory: e.data }));
     names = memoryEntries.map(e => entryBasename(e.name));
     relativePaths = memoryEntries.map(e => e.name);
+    modified = memoryEntries.map(e => e.modified);
   } else if (diskEntries) {
     diskEntries.sort((a, b) => a.relativePath.localeCompare(b.relativePath, undefined, { numeric: true, sensitivity: 'base' }));
     sources = diskEntries.map(d => ({ disk: d.fullPath }));
     names = diskEntries.map(d => path.basename(d.fullPath));
     relativePaths = diskEntries.map(d => d.relativePath);
+    modified = diskEntries.map(d => { try { return validDate(fs.statSync(d.fullPath).mtime); } catch { return null; } });
   } else {
     throw new Error('Extraction produced no images');
   }
@@ -276,7 +285,7 @@ export async function extractCbz(
   }
 
   const topLevelFolder = detectTopLevelFolder(relativePaths);
-  slotData.set(slot, { tempDir: diskTempDir, sources, names, relativePaths, topLevelFolder });
+  slotData.set(slot, { tempDir: diskTempDir, sources, names, relativePaths, topLevelFolder, modified });
 
   onProgress?.(100, 'Done');
 
@@ -301,6 +310,12 @@ export function resolveImage(extractionId: string, filename: string): ImageSourc
 export function getSlotSources(slot: string): ImageSource[] | null {
   const data = slotData.get(slot);
   return data ? data.sources : null;
+}
+
+/** Each page's modified date inside the archive (null where unknown), or null if no slot. Used by Compare 2. */
+export function getSlotModified(slot: string): (Date | null)[] | null {
+  const data = slotData.get(slot);
+  return data ? data.modified : null;
 }
 
 /** Return the basenames for a slot (or null). Used by the repack handler for original filenames. */

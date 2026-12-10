@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { FileInfo } from './lib/types';
+import type { SideFacts } from './lib/compare-logic';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
 import CbzViewer, { type ViewMode } from './components/CbzViewer';
@@ -31,6 +32,8 @@ declare global {
       renameFile: (oldPath: string, newName: string) => Promise<{ success: boolean; file: FileInfo | null; error: string | null }>;
       trashFiles: (paths: string[]) => Promise<{ path: string; success: boolean; error?: string }[]>;
       extractCbz: (cbzPath: string, slot?: string) => Promise<{ images: string[]; imageNames?: string[]; extractionId: string | null; topLevelFolder?: string; error: string | null }>;
+      getCompareFacts: (slot: string, filePath: string) => Promise<SideFacts>;
+      getComparePageBytes: (slot: string, index: number) => Promise<Uint8Array>;
       cleanupCbz: (slot?: string) => Promise<void>;
       onExtractionProgress: (callback: (progress: { percent: number; status: string; slot?: string }) => void) => void;
       repackCbz: (originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) => Promise<{ success: boolean; error?: string; newPath?: string }>;

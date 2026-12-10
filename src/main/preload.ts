@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // CBZ extraction (slot defaults to 'main', compare mode uses 'compare-left'/'compare-right')
   extractCbz: (cbzPath: string, slot?: string) => ipcRenderer.invoke('cbz:extract', cbzPath, slot),
+  getCompareFacts: (slot: string, filePath: string) => ipcRenderer.invoke('compare:facts', slot, filePath),
+  getComparePageBytes: (slot: string, index: number) => ipcRenderer.invoke('compare:page-bytes', slot, index),
   cleanupCbz: (slot?: string) => ipcRenderer.invoke('cbz:cleanup', slot),
   repackCbz: (originalPath: string, slot: string, keepIndices: number[], renames: Record<string, string>, folderName?: string, newFileName?: string) =>
     ipcRenderer.invoke('cbz:repack', originalPath, slot, keepIndices, renames, folderName, newFileName),

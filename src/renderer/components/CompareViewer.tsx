@@ -1,16 +1,18 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from 'react';
+import CompareSummary, { DELETE_RED, KEEP_GREEN_DARK, KEEP_GREEN_LIGHT, MARK_ORANGE } from './CompareSummary';
+import { listDifferences, differenceAt, type CheckState, type SideFacts, type Side } from '../lib/compare-logic';
 
 interface CompareViewerProps {
   leftImages: string[];
   leftExtractionId: string;
   leftName: string;
-  leftFileSize?: number;
-  leftCreatedDate?: string;
   rightImages: string[];
   rightExtractionId: string;
   rightName: string;
-  rightFileSize?: number;
-  rightCreatedDate?: string;
+  // Compare 2 summary (already mirrored by the caller when the sides are swapped)
+  check: CheckState;
+  leftFacts: SideFacts | null;
+  rightFacts: SideFacts | null;
   darkMode: boolean;
   summaryOpen: boolean;            // Compare 2 summary: full box (true) or pill (false)
   onToggleSummary: () => void;
@@ -40,13 +42,32 @@ function useImageRetry(maxRetries = 3, delay = 500) {
 }
 
 type FitMode = 'fit-page' | 'fit-width' | 'fit-height';
+type Rect = { left: number; top: number; width: number; height: number };
+type Mark = 'delete' | 'keep' | 'diff' | 'dim' | null;
+
+/** The page art's on-screen box inside its side panel (object-fit: contain leaves bars around it in Fit mode). */
+function artRect(img: HTMLImageElement | null, box: HTMLDivElement | null, fitMode: FitMode): Rect | null {
+  if (!img || !box || !img.naturalWidth || !img.naturalHeight) return null;
+  const r = img.getBoundingClientRect(), b = box.getBoundingClientRect();
+  let x = r.left, y = r.top, w = r.width, h = r.height;
+  if (fitMode === 'fit-page') {
+    const s = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+    w = img.naturalWidth * s; h = img.naturalHeight * s;
+    x = r.left + (r.width - w) / 2; y = r.top + (r.height - h) / 2;
+  }
+  return { left: Math.round(x - b.left), top: Math.round(y - b.top), width: Math.round(w), height: Math.round(h) };
+}
+
+function sameRect(a: Rect | null, b: Rect | null): boolean {
+  return a === b || (!!a && !!b && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height);
+}
 
 export default function CompareViewer(props: CompareViewerProps) {
   const {
     leftImages, leftExtractionId, leftName,
     rightImages, rightExtractionId, rightName,
     darkMode, onDeleteLeft, onDeleteRight, onSwap, onExit,
-    leftFileSize, leftCreatedDate, rightFileSize, rightCreatedDate,
+    check, leftFacts, rightFacts, summaryOpen, onToggleSummary,
   } = props;
 
   const [leftPage, setLeftPage] = useState(0);
@@ -67,6 +88,10 @@ export default function CompareViewer(props: CompareViewerProps) {
   const hideTimerRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [lockedSideWidth, setLockedSideWidth] = useState<number | null>(null);
+  const [deleteHover, setDeleteHover] = useState<Side | null>(null);
+  const imgRefs = { left: useRef<HTMLImageElement>(null), right: useRef<HTMLImageElement>(null) };
+  const boxRefs = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
+  const [rects, setRects] = useState<{ left: Rect | null; right: Rect | null }>({ left: null, right: null });
 
   // Lock each side's width when compare mode starts
   useEffect(() => {
@@ -115,10 +140,53 @@ export default function CompareViewer(props: CompareViewerProps) {
     });
   }, [leftPage, rightPage]);
 
+  // Compare 2 summary: jump both sides to an aligned pair and keep them aligned
+  // from there — the same as lining them up by hand and turning sync back on.
+  const jumpTo = useCallback((l: number | null, r: number | null) => {
+    const cl = l === null ? null : Math.max(0, Math.min(l, leftTotal - 1));
+    const cr = r === null ? null : Math.max(0, Math.min(r, rightTotal - 1));
+    if (cl !== null) setLeftPage(cl);
+    if (cr !== null) setRightPage(cr);
+    if (cl !== null && cr !== null) { setSyncOffset(cr - cl); setSynced(true); }
+  }, [leftTotal, rightTotal]);
+
+  const diffs = useMemo(() => listDifferences(check, leftTotal, rightTotal), [check, leftTotal, rightTotal]);
+  const currentDiff = differenceAt(diffs, leftPage, rightPage);   // from the pages on screen, never stored
+  const stepDiff = useCallback((delta: 1 | -1) => {
+    const n = diffs.length;
+    if (n === 0) return;
+    let i: number;
+    if (currentDiff !== null) i = (currentDiff + delta + n) % n;
+    else if (delta === 1) { i = diffs.findIndex(d => d.left > leftPage); if (i < 0) i = 0; }
+    else { i = -1; diffs.forEach((d, k) => { if (d.left < leftPage) i = k; }); if (i < 0) i = n - 1; }
+    jumpTo(diffs[i].left, diffs[i].right);
+  }, [diffs, currentDiff, leftPage, jumpTo]);
+
+  // Where each page's art sits on screen, for the hover / difference outlines.
+  const measure = useCallback(() => {
+    const next = { left: artRect(imgRefs.left.current, boxRefs.left.current, fitMode), right: artRect(imgRefs.right.current, boxRefs.right.current, fitMode) };
+    setRects(prev => (sameRect(prev.left, next.left) && sameRect(prev.right, next.right) ? prev : next));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitMode]);
+  useLayoutEffect(() => { measure(); }, [measure, zoom, leftPage, rightPage, lockedSideWidth]);
+  useEffect(() => {
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [measure]);
+
   // Keyboard/scroll navigation based on hovered side
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { onExit?.(); return; }
+      // Tab: full summary box <-> pill. Not while typing in a text box (playlist
+      // search), and preventDefault so it never moves keyboard focus.
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const el = document.activeElement;
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return;
+        e.preventDefault();
+        onToggleSummary();
+        return;
+      }
       // F11 handled by Electron menu bar accelerator — don't duplicate here
       // Sync toggle moved to MIDDLE-CLICK (see the container's onMouseDown). Ctrl+I
       // is now the global Immerse toggle, so it must NOT be captured here anymore.
@@ -152,7 +220,7 @@ export default function CompareViewer(props: CompareViewerProps) {
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit]);
+  }, [hoveredSide, leftPage, rightPage, leftTotal, rightTotal, goLeftPage, goRightPage, onExit, onToggleSummary]);
 
   // Controls auto-hide
   const handleMouseMove = useCallback(() => {
@@ -200,58 +268,81 @@ export default function CompareViewer(props: CompareViewerProps) {
   const btnActive = darkMode ? 'bg-zinc-700' : 'bg-zinc-300';
   const sideBorder = darkMode ? 'border-zinc-700' : 'border-zinc-400';
 
-  const formatSize = (bytes?: number) => {
-    if (!bytes) return '';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  // What each page shows right now: Delete-hover red/green wins over the orange
+  // difference marking; an extra page's partner side is faded.
+  const markFor = (side: Side): Mark => {
+    if (deleteHover) return deleteHover === side ? 'delete' : 'keep';
+    if (currentDiff === null) return null;
+    const d = diffs[currentDiff];
+    if (d.kind === 'changed') return 'diff';
+    const extraSide: Side = d.kind === 'onlyLeft' ? 'left' : 'right';
+    return extraSide === side ? 'diff' : 'dim';
   };
+  const tagFor = (side: Side): string | null => {
+    if (currentDiff === null) return null;
+    const d = diffs[currentDiff];
+    if (d.kind === 'changed') return 'DIFFERS';
+    if (d.kind === 'onlyLeft') return side === 'left' ? 'ONLY ON LEFT' : null;
+    return side === 'right' ? 'ONLY ON RIGHT' : null;
+  };
+  const keepGreen = darkMode ? KEEP_GREEN_DARK : KEEP_GREEN_LIGHT;
 
   const renderSide = (
-    images: string[], extractionId: string, name: string,
-    page: number, total: number, side: 'left' | 'right',
-    onDelete?: () => void,
-    fileSize?: number, createdDate?: string,
-  ) => (
-    <div
-      className={`h-full flex flex-col relative overflow-hidden min-h-0 ${side === 'left' ? `border-r ${sideBorder}` : ''}`}
-      style={lockedSideWidth ? { width: lockedSideWidth, flexShrink: 0 } : { flex: 1 }}
-      onMouseEnter={() => setHoveredSide(side)}
-      onWheel={(e) => handleWheel(e, side)}
-    >
-      {/* Info block — bottom, mirrored toward center: page count, file size, date */}
-      <div className={`absolute bottom-3 z-10 px-3 py-1.5 rounded ${side === 'left' ? 'right-3 text-right' : 'left-3 text-left'} ${darkMode ? 'bg-black/60 text-zinc-200' : 'bg-white/60 text-zinc-700'}`}>
-        <div className="text-sm font-medium tabular-nums">{page + 1} / {total}</div>
-        {fileSize ? <div className="text-xs tabular-nums opacity-70">{formatSize(fileSize)}</div> : null}
-        {createdDate ? <div className="text-xs opacity-70">{createdDate}</div> : null}
-      </div>
+    images: string[], extractionId: string,
+    page: number, total: number, side: Side,
+  ) => {
+    const mark = markFor(side);
+    const tag = tagFor(side);
+    const rect = rects[side];
+    const ring = mark === 'delete' ? DELETE_RED : mark === 'keep' ? keepGreen : mark === 'diff' ? MARK_ORANGE : null;
+    return (
+      <div
+        ref={boxRefs[side]}
+        className={`h-full flex flex-col relative overflow-hidden min-h-0 ${side === 'left' ? `border-r ${sideBorder}` : ''}`}
+        style={lockedSideWidth ? { width: lockedSideWidth, flexShrink: 0 } : { flex: 1 }}
+        onMouseEnter={() => setHoveredSide(side)}
+        onWheel={(e) => handleWheel(e, side)}
+      >
+        {/* Page counter — bottom, mirrored toward center; a difference on screen gets a tag */}
+        <div className={`absolute bottom-3 z-10 px-3 py-1.5 rounded flex items-center gap-2 ${side === 'left' ? 'right-3 flex-row' : 'left-3 flex-row-reverse'} ${darkMode ? 'bg-black/60 text-zinc-200' : 'bg-white/60 text-zinc-700'}`}>
+          {tag && (
+            <span className="text-[10px] font-semibold tracking-[0.06em] rounded-full px-[7px] py-px"
+              style={{ color: darkMode ? '#fbbf24' : '#b45309', border: `1px solid ${darkMode ? '#b45309' : '#f59e0b'}` }}>{tag}</span>
+          )}
+          <span className="text-sm font-medium tabular-nums">{page + 1} / {total}</span>
+        </div>
 
-      {/* Delete button — bottom, mirrored toward center */}
-      {onDelete && (
-        <button
-          onClick={onDelete}
-          className={`absolute bottom-20 z-10 px-3 py-1.5 rounded text-sm font-medium transition-opacity opacity-60 hover:opacity-100 bg-red-700 hover:bg-red-600 text-white ${side === 'left' ? 'right-3' : 'left-3'}`}
-        >
-          Delete {side === 'left' ? 'Left' : 'Right'}
-        </button>
-      )}
+        {/* Image */}
+        <div className="flex-1 flex items-center justify-center overflow-hidden">
+          {images.length > 0 && page < images.length && (
+            <img
+              ref={imgRefs[side]}
+              key={`${extractionId}-${images[page]}`}
+              src={imageUrl(extractionId, images[page])}
+              alt={`Page ${page + 1}`}
+              style={{ ...getImageStyle(), opacity: mark === 'dim' ? 0.35 : undefined }}
+              draggable={false}
+              onLoad={measure}
+              onError={handleImgError}
+            />
+          )}
+        </div>
 
-
-      {/* Image */}
-      <div className="flex-1 flex items-center justify-center overflow-hidden">
-        {images.length > 0 && page < images.length && (
-          <img
-            key={`${extractionId}-${images[page]}`}
-            src={imageUrl(extractionId, images[page])}
-            alt={`Page ${page + 1}`}
-            style={getImageStyle()}
-            draggable={false}
-            onError={handleImgError}
-          />
+        {/* Outline on the art's own edge (never over it) + faint X on the page about to be deleted */}
+        {ring && rect && (
+          <div className="absolute pointer-events-none z-[5]"
+            style={{ ...rect, boxShadow: `0 0 0 3px ${ring}, 0 0 24px 6px ${ring}88` }}>
+            {mark === 'delete' && (
+              <svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none" style={{ opacity: 0.35 }}>
+                <line x1="0" y1="0" x2="100" y2="100" stroke={DELETE_RED} strokeWidth={6} vectorEffect="non-scaling-stroke" />
+                <line x1="100" y1="0" x2="0" y2="100" stroke={DELETE_RED} strokeWidth={6} vectorEffect="non-scaling-stroke" />
+              </svg>
+            )}
+          </div>
         )}
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div
@@ -262,19 +353,37 @@ export default function CompareViewer(props: CompareViewerProps) {
     >
       {/* Two-pane view */}
       <div className="flex-1 flex min-h-0">
-        {renderSide(leftImages, leftExtractionId, leftName, leftPage, leftTotal, 'left', onDeleteLeft, leftFileSize, leftCreatedDate)}
-        {renderSide(rightImages, rightExtractionId, rightName, rightPage, rightTotal, 'right', onDeleteRight, rightFileSize, rightCreatedDate)}
+        {renderSide(leftImages, leftExtractionId, leftPage, leftTotal, 'left')}
+        {renderSide(rightImages, rightExtractionId, rightPage, rightTotal, 'right')}
       </div>
+
+      <CompareSummary
+        check={check}
+        left={leftFacts}
+        right={rightFacts}
+        leftPageCount={leftTotal}
+        rightPageCount={rightTotal}
+        open={summaryOpen}
+        darkMode={darkMode}
+        onJump={jumpTo}
+        diffs={diffs}
+        currentDiff={currentDiff}
+        onStep={stepDiff}
+        onDelete={(side) => { setDeleteHover(null); (side === 'left' ? onDeleteLeft : onDeleteRight)?.(); }}
+        onHoverDelete={setDeleteHover}
+      />
 
       {/* Shared controls bar — absolute overlay, shows on mouse move */}
       <div className={`flex-shrink-0 ${controlsBg} ${controlsText}`}>
-        {/* Filenames stacked — centered on screen, left-aligned within the block */}
-        <div className="flex justify-center px-4 py-1">
-          <div className={`text-left max-w-[70%] ${darkMode ? 'text-zinc-500' : 'text-zinc-500'}`}>
-            <div className="text-[10px] leading-tight break-words">◀ {leftName}</div>
-            <div className="text-[10px] leading-tight break-words">▶ {rightName}</div>
+        {/* Filenames stacked — only with the pill; the full summary box shows them itself */}
+        {!summaryOpen && (
+          <div className="flex justify-center px-4 py-1">
+            <div className={`text-left max-w-[70%] ${darkMode ? 'text-zinc-500' : 'text-zinc-500'}`}>
+              <div className="text-[10px] leading-tight break-words">◀ {leftName}</div>
+              <div className="text-[10px] leading-tight break-words">▶ {rightName}</div>
+            </div>
           </div>
-        </div>
+        )}
         {/* Controls row */}
         <div className="flex items-center justify-center gap-4 px-4 py-1.5">
           <button onClick={onSwap} className={btnBase} title="Swap sides">⇄ Swap</button>
@@ -291,6 +400,7 @@ export default function CompareViewer(props: CompareViewerProps) {
             <span className="text-xs tabular-nums w-10 text-center">{Math.round(zoom * 100)}%</span>
             <button onClick={() => setZoom(z => Math.min(z + 0.25, 5))} className={btnBase}>+</button>
           </div>
+          <button onClick={onToggleSummary} className={`${btnBase} ${summaryOpen ? btnActive : ''}`} title="Full summary or one-line pill (Tab)">Summary</button>
           <button onClick={onExit} className={`${btnBase} text-red-400`} title="Exit compare mode (Escape)">✕ Exit Compare</button>
         </div>
       </div>

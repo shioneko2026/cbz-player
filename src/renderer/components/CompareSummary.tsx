@@ -1,0 +1,242 @@
+// Compare 2 summary on the centre divider: the page-check line, the side-by-side
+// facts, the suggested Delete, and the filenames — or, when collapsed (Tab), a
+// one-line pill with only what differs. Design: vault "Compare Summary Spec.md" §4–§5.
+
+import React, { useState } from 'react';
+import {
+  summaryLine, decideKeep, pageAllowance, typicalPage, formatLocalDate, nameDiff, stepLabel, SHARPER_PERCENT,
+  type CheckState, type SideFacts, type Side, type Difference,
+} from '../lib/compare-logic';
+
+export interface CompareSummaryProps {
+  check: CheckState;
+  left: SideFacts | null;
+  right: SideFacts | null;
+  leftPageCount: number;
+  rightPageCount: number;
+  open: boolean;
+  darkMode: boolean;
+  onJump: (l: number | null, r: number | null) => void;
+  diffs: Difference[];
+  currentDiff: number | null;
+  onStep: (delta: 1 | -1) => void;
+  onDelete: (side: Side) => void;
+  onHoverDelete: (side: Side | null) => void;
+}
+
+export const DELETE_RED = '#ef1f1f';
+export const KEEP_GREEN_DARK = '#1EFF53';
+export const KEEP_GREEN_LIGHT = '#15803d';
+export const MARK_ORANGE = '#f59e0b';
+
+function formatMB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+type Winner = Side | 'same' | 'close' | null;   // close = differs but not by enough to win
+
+export default function CompareSummary(props: CompareSummaryProps) {
+  const { check, left, right, leftPageCount, rightPageCount, open, darkMode, onJump, diffs, currentDiff, onStep, onDelete, onHoverDelete } = props;
+  const [hover, setHover] = useState<Side | null>(null);
+  const setHoverBoth = (s: Side | null) => { setHover(s); onHoverDelete(s); };
+
+  const green = darkMode ? KEEP_GREEN_DARK : KEEP_GREEN_LIGHT;
+  const orange = darkMode ? '#fbbf24' : '#b45309';
+  const strong = darkMode ? '#ffffff' : '#18181b';
+  const muted = darkMode ? '#a1a1aa' : '#52525b';
+  const faint = darkMode ? '#71717a' : '#71717a';
+  const failedRed = darkMode ? '#f87171' : '#b91c1c';
+
+  // ---- facts ----
+  const facts = left && right ? { left, right } : null;
+  const decision = facts ? decideKeep(check, facts.left, facts.right) : { keep: null, reason: 'checking pages…' };
+  const deleteSide: Side | null = decision.keep ? (decision.keep === 'left' ? 'right' : 'left') : null;
+
+  const pagesWinner: Winner = (() => {
+    const d = leftPageCount - rightPageCount;
+    if (d === 0) return 'same';
+    if (Math.abs(d) <= pageAllowance(Math.max(leftPageCount, rightPageCount))) return 'close';
+    return d > 0 ? 'left' : 'right';
+  })();
+  const sizeWinner: Winner = !facts ? null : facts.left.sizeBytes === facts.right.sizeBytes ? 'same' : facts.left.sizeBytes > facts.right.sizeBytes ? 'left' : 'right';
+  const lp = facts ? typicalPage(facts.left.pages) : null;
+  const rp = facts ? typicalPage(facts.right.pages) : null;
+  const resWinner: Winner = (() => {
+    if (!lp || !rp) return null;
+    const le = Math.max(lp.width, lp.height), re = Math.max(rp.width, rp.height);
+    if (lp.width === rp.width && lp.height === rp.height) return 'same';
+    if (le * 100 >= re * (100 + SHARPER_PERCENT)) return 'left';
+    if (re * 100 >= le * (100 + SHARPER_PERCENT)) return 'right';
+    return 'close';
+  })();
+  const sameFormat = lp && rp ? lp.format === rp.format : null;
+  const packed = facts ? { l: facts.left.packedMs, r: facts.right.packedMs } : null;
+  const packedOrder: Winner = (() => {
+    if (!packed || packed.l === null || packed.r === null) return null;
+    if (formatLocalDate(packed.l) === formatLocalDate(packed.r)) return 'same';
+    return packed.l > packed.r ? 'left' : 'right';   // the NEWER one
+  })();
+  const names = facts ? nameDiff(facts.left.name, facts.right.name) : null;
+  const namesDiffer = !!names && (names.left.some(s => s.differs) || names.right.some(s => s.differs));
+
+  // ---- pieces ----
+  const label = (text: string, w: Winner) => {
+    const arrowL = w === 'left' ? <span style={{ color: green }}>◀ </span> : null;
+    const arrowR = w === 'right' ? <span style={{ color: green }}> ▶</span> : null;
+    const sign = w === 'same' ? '=' : w === 'close' ? '≈' : null;
+    return (
+      <div className="text-center text-[11px] tracking-[0.08em]" style={{ color: faint }}>
+        {arrowL}{sign && `${sign} `}{text}{sign && ` ${sign}`}{arrowR}
+      </div>
+    );
+  };
+  const value = (text: string, side: Side, w: Winner, opts?: { neutralStrong?: boolean }) => {
+    const color = w === side ? green : w === 'left' || w === 'right' ? muted : opts?.neutralStrong ? strong : muted;
+    return (
+      <div className={side === 'left' ? 'text-right' : 'text-left'} style={{ color, fontWeight: w === side ? 700 : 400 }}>{text}</div>
+    );
+  };
+  const tag = (text: 'newer' | 'older') => (
+    <span
+      className="inline-block text-[10px] font-semibold uppercase tracking-[0.06em] rounded-full px-[7px] py-px align-[2px]"
+      style={text === 'newer' ? { color: '#7dd3fc', border: '1px solid #0369a1' } : { color: muted, border: `1px solid ${darkMode ? '#52525b' : '#a1a1aa'}` }}
+    >{text}</span>
+  );
+  const dateCell = (side: Side) => {
+    const ms = side === 'left' ? packed?.l : packed?.r;
+    if (!packed) return <div className={side === 'left' ? 'text-right' : 'text-left'} style={{ color: muted }}>…</div>;
+    if (ms === null || ms === undefined) return <div className={side === 'left' ? 'text-right' : 'text-left'} style={{ color: muted }}>unknown</div>;
+    const t = packedOrder === side ? tag('newer') : packedOrder === 'left' || packedOrder === 'right' ? tag('older') : null;
+    return (
+      <div className={side === 'left' ? 'text-right' : 'text-left'} style={{ color: muted }}>
+        {side === 'left' && t && <>{t} </>}{formatLocalDate(ms)}{side === 'right' && t && <> {t}</>}
+      </div>
+    );
+  };
+
+  const deleteButton = (side: Side, small?: boolean) => {
+    const isDelete = deleteSide === side;
+    const isKeep = deleteSide !== null && !isDelete;
+    const style: React.CSSProperties = isDelete
+      ? { background: DELETE_RED, color: '#fff', fontWeight: 700, boxShadow: '0 0 14px 2px rgba(239,31,31,.65)', border: `1px solid ${DELETE_RED}` }
+      : isKeep
+        ? { background: 'transparent', color: darkMode ? 'rgba(252,165,165,.6)' : 'rgba(185,28,28,.6)', border: '1px solid rgba(239,31,31,.35)', fontWeight: 600 }
+        : { background: 'transparent', color: darkMode ? '#fca5a5' : '#b91c1c', border: `1px solid ${darkMode ? '#991b1b' : '#fca5a5'}`, fontWeight: 600 };
+    return (
+      <button
+        type="button"
+        tabIndex={-1}
+        onClick={() => onDelete(side)}
+        onMouseEnter={() => setHoverBoth(side)}
+        onMouseLeave={() => setHoverBoth(null)}
+        className={`rounded-md transition-shadow ${small ? 'px-2.5 py-0.5 text-xs' : 'px-3.5 py-1.5 text-[13px]'}`}
+        style={style}
+      >Delete {side === 'left' ? 'Left' : 'Right'}</button>
+    );
+  };
+
+  const nameLine = (side: Side) => {
+    const segs = names ? names[side] : null;
+    const glow = hover === side ? DELETE_RED : hover !== null ? green : null;
+    return (
+      <div style={glow ? { color: glow, textShadow: `0 0 8px ${glow}` } : { color: muted }}>
+        {side === 'left' ? '◀ ' : '▶ '}
+        {segs ? segs.map((s, i) => s.differs
+          ? <span key={i} className="rounded px-0.5" style={glow ? undefined : { color: orange, background: darkMode ? 'rgba(251,191,36,.12)' : 'rgba(180,83,9,.10)' }}>{s.text}</span>
+          : <React.Fragment key={i}>{s.text}</React.Fragment>) : '…'}
+      </div>
+    );
+  };
+
+  const lineParts = summaryLine(check, leftPageCount, rightPageCount);
+  const lineColor = check.status === 'failed' ? failedRed : orange;
+
+  const panel = darkMode
+    ? 'bg-zinc-950/90 border-zinc-700 text-zinc-200 shadow-[0_8px_30px_rgba(0,0,0,.6)]'
+    : 'bg-white/95 border-zinc-300 text-zinc-800 shadow-[0_8px_30px_rgba(0,0,0,.18)]';
+
+  // ---- pill (Tab) ----
+  if (!open) {
+    const bits: { text: string; color?: string }[] = [];
+    if (check.status === 'checking') bits.push({ text: 'checking…' });
+    else if (check.status === 'failed') bits.push({ text: 'check failed', color: failedRed });
+    else if (check.result.kind === 'identical') bits.push({ text: 'same pages' });
+    else if (check.result.kind === 'edition') bits.push({ text: 'different edition' });
+    else bits.push({ text: diffs.length === 1 ? '1 page difference' : `${diffs.length} page differences`, color: orange });
+    if (leftPageCount !== rightPageCount) bits.push({ text: `${leftPageCount} ≠ ${rightPageCount} pages` });
+    if (resWinner === 'left' || resWinner === 'right') bits.push({ text: resWinner === 'left' ? '◀ sharper' : 'sharper ▶', color: green });
+    if (sizeWinner === 'left' || sizeWinner === 'right') bits.push({ text: sizeWinner === 'left' ? '◀ bigger' : 'bigger ▶' });
+    if (namesDiffer) bits.push({ text: 'names differ' });
+    return (
+      <div className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 flex items-center gap-3 rounded-full border px-3 py-1.5 text-xs ${panel}`}>
+        {deleteButton('left', true)}
+        <span className="whitespace-nowrap tabular-nums">
+          {bits.map((b, i) => (
+            <React.Fragment key={i}>{i > 0 && <span style={{ color: faint }}> | </span>}<span style={b.color ? { color: b.color } : undefined}>{b.text}</span></React.Fragment>
+          ))}
+        </span>
+        {deleteButton('right', true)}
+      </div>
+    );
+  }
+
+  // ---- full box ----
+  const grid = 'grid grid-cols-[1fr_130px_1fr] gap-x-3.5';
+  return (
+    <div className={`absolute left-1/2 -translate-x-1/2 top-[20%] z-20 w-[533px] max-w-[90%] rounded-[10px] border px-[18px] py-3.5 flex flex-col gap-3 ${panel}`}>
+      <div className="text-center text-[13px] font-semibold leading-normal" style={{ color: lineColor }}>
+        {lineParts.map((p, i) => {
+          const jump = p.jump;
+          if (!jump) return <React.Fragment key={i}>{p.text}</React.Fragment>;
+          return (
+            <button key={i} type="button" tabIndex={-1} onClick={() => onJump(jump.left, jump.right)}
+              className="font-bold underline underline-offset-[3px] hover:opacity-80" style={{ color: lineColor }}>{p.text}</button>
+          );
+        })}
+      </div>
+
+      {diffs.length > 0 && (
+        <div className="flex items-center justify-center gap-2.5 text-xs" style={{ color: muted }}>
+          <button type="button" tabIndex={-1} aria-label="Previous difference" onClick={() => onStep(-1)}
+            className={`w-7 h-6 rounded-md border ${darkMode ? 'bg-zinc-800 border-zinc-700 hover:bg-zinc-700' : 'bg-zinc-100 border-zinc-300 hover:bg-zinc-200'}`}>‹</button>
+          <span className="min-w-[120px] text-center tabular-nums">{stepLabel(diffs, currentDiff)}</span>
+          <button type="button" tabIndex={-1} aria-label="Next difference" onClick={() => onStep(1)}
+            className={`w-7 h-6 rounded-md border ${darkMode ? 'bg-zinc-800 border-zinc-700 hover:bg-zinc-700' : 'bg-zinc-100 border-zinc-300 hover:bg-zinc-200'}`}>›</button>
+        </div>
+      )}
+
+      <div className={`${grid} gap-y-[7px] items-baseline text-[15px] tabular-nums`}>
+        {value(String(leftPageCount), 'left', pagesWinner, { neutralStrong: true })}
+        {label('PAGES', pagesWinner)}
+        {value(String(rightPageCount), 'right', pagesWinner, { neutralStrong: true })}
+
+        {value(facts ? formatMB(facts.left.sizeBytes) : '…', 'left', sizeWinner)}
+        {label('SIZE', sizeWinner)}
+        {value(facts ? formatMB(facts.right.sizeBytes) : '…', 'right', sizeWinner)}
+
+        {value(!facts ? '…' : lp ? `${lp.width} × ${lp.height}` : 'unknown', 'left', resWinner)}
+        {label('RESOLUTION', resWinner)}
+        {value(!facts ? '…' : rp ? `${rp.width} × ${rp.height}` : 'unknown', 'right', resWinner)}
+
+        {value(!facts ? '…' : lp?.format ?? 'unknown', 'left', sameFormat ? 'same' : null, { neutralStrong: sameFormat === false })}
+        {label('FORMAT', sameFormat ? 'same' : null)}
+        {value(!facts ? '…' : rp?.format ?? 'unknown', 'right', sameFormat ? 'same' : null, { neutralStrong: sameFormat === false })}
+
+        {dateCell('left')}
+        <div className="text-center text-[11px] tracking-[0.08em]" style={{ color: faint }}>PACKED</div>
+        {dateCell('right')}
+      </div>
+
+      <div className={`${grid} items-center`}>
+        <div className="flex justify-end">{deleteButton('left')}</div>
+        <div className="text-center text-[11px] leading-tight" style={{ color: decision.keep ? green : faint }}>{decision.reason}</div>
+        <div>{deleteButton('right')}</div>
+      </div>
+
+      <div className={`border-t pt-2.5 text-xs leading-normal flex flex-col gap-0.5 break-words ${darkMode ? 'border-zinc-700' : 'border-zinc-300'}`}>
+        {nameLine('left')}
+        {nameLine('right')}
+      </div>
+    </div>
+  );
+}

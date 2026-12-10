@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
 import { FileInfo } from './lib/types';
-import type { SideFacts } from './lib/compare-logic';
+import { mirrorState, type SideFacts } from './lib/compare-logic';
 import { useNavigation, pickNextIndexFiltered, computeActiveIndices } from './hooks/useNavigation';
 import { useHotkeys, HotkeyAction } from './hooks/useHotkeys';
 import { usePageCheck } from './hooks/usePageCheck';
@@ -1777,13 +1777,12 @@ function ViewerWindow() {
             leftImages={compareSwapped ? compareRightImages : compareLeftImages}
             leftExtractionId={compareSwapped ? compareRightId : compareLeftId}
             leftName={compareSwapped ? (compareRightFile?.name ?? '') : (compareLeftFile?.name ?? '')}
-            leftFileSize={compareSwapped ? compareRightFile?.sizeBytes : compareLeftFile?.sizeBytes}
-            leftCreatedDate={compareSwapped ? compareRightFile?.createdDate : compareLeftFile?.createdDate}
             rightImages={compareSwapped ? compareLeftImages : compareRightImages}
             rightExtractionId={compareSwapped ? compareLeftId : compareRightId}
             rightName={compareSwapped ? (compareLeftFile?.name ?? '') : (compareRightFile?.name ?? '')}
-            rightFileSize={compareSwapped ? compareLeftFile?.sizeBytes : compareRightFile?.sizeBytes}
-            rightCreatedDate={compareSwapped ? compareLeftFile?.createdDate : compareRightFile?.createdDate}
+            check={compareSwapped ? mirrorState(pageCheck.state) : pageCheck.state}
+            leftFacts={compareSwapped ? pageCheck.right : pageCheck.left}
+            rightFacts={compareSwapped ? pageCheck.left : pageCheck.right}
             darkMode={darkMode}
             summaryOpen={ps.compareSummaryOpen}
             onToggleSummary={ps.toggleCompareSummary}

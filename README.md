@@ -42,7 +42,7 @@ Two ways: install the packaged app (recommended), or run from source.
 
 1. Download or clone this project.
 2. Build the installer once — see "Building the installer from source" below.
-3. Double-click the resulting `release\CBZ Player Setup 0.9.0.exe`. Per-user wizard install, no UAC prompt.
+3. Double-click the resulting `release\CBZ Player Setup <version>.exe` (version from `package.json`). Per-user wizard install, no UAC prompt.
 4. After install, you can:
    - Double-click any `.cbz` in Explorer → opens in CBZ Player.
    - Right-click `.cbz` → **Open in CBZ Player** / **Compare 2 in CBZ Player** / **Add to CBZ Player Playlist** / **Repack this CBZ** / **Open this folder in CBZ Player** (whole folder, starts at the first file) / **Open this file in CBZ Player** (whole folder, starts at the file you clicked).
@@ -61,7 +61,7 @@ Two ways: install the packaged app (recommended), or run from source.
 
 1. **One-time:** Enable Windows Developer Mode. Settings → Privacy & security → For developers → Developer Mode = On. This grants the symlink-creation privilege that electron-builder's bundled winCodeSign archive needs to extract — without it, the build fails on a confusing 7za error.
 2. Double-click **`[001-Build Installer.bat`** (or run `npm run pack` from a terminal). First build takes 5-15 min (downloads ~150 MB of Electron binaries to a cache). Subsequent builds: 30-60 seconds.
-3. Output: `release\CBZ Player Setup 0.9.0.exe`.
+3. Output: `release\CBZ Player Setup <version>.exe`.
 
 > The legacy v4.1 PowerShell launcher, AutoHotKey global-hotkey daemon, and original v4.1 README live in the `Old CBZ Sorter/` subfolder for reference. They're not part of the v5 app.
 

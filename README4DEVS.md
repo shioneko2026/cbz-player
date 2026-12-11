@@ -78,7 +78,7 @@ npm run dev:main:build                   # tsc --watch only (used by `npm run de
 
 npm run build                            # full build (renderer + main process), no Electron launch
 npm run start                            # electron from built dist (production-like)
-npm run pack                             # electron-builder --win nsis → release\CBZ Player Setup 0.9.0.exe
+npm run pack                             # electron-builder --win nsis → release\CBZ Player Setup <version>.exe
                                          # REQUIRES Windows Developer Mode = On (Settings → Privacy & security
                                          # → For developers) to extract bundled winCodeSign symlinks
 
@@ -179,7 +179,7 @@ Each extraction gets a unique `extractionId` and lives in a named slot. `cbz-ima
 
 ## Known issues & technical debt
 
-- **Phase 11 packaging shipped** (session 10). `npm run pack` produces `release\CBZ Player Setup 0.9.0.exe`. File association, single-instance dispatch, right-click verbs, multi-format file filter all working and tested on the user's machine. Remaining polish: real icon (placeholder is functional but generic), code signing (SmartScreen flags unsigned installers), and an optional shell-extension DLL for true conditional Compare verb visibility.
+- **Phase 11 packaging shipped** (session 10). `npm run pack` produces `release\CBZ Player Setup <version>.exe`. File association, single-instance dispatch, right-click verbs, multi-format file filter all working and tested on the user's machine. Remaining polish: real icon (placeholder is functional but generic), code signing (SmartScreen flags unsigned installers), and an optional shell-extension DLL for true conditional Compare verb visibility.
 - **Typechecks fully clean** (both `tsc -p tsconfig.node.json --noEmit` and `tsc -p tsconfig.json --noEmit --ignoreDeprecations 6.0` exit 0). Was a long-standing 4-error situation pre-session-10; fixed during cleanup. Any errors now = regressions.
 - **`ensureSortFolders()` is dead code** (see Architecture Notes).
 - **`repackThumbnailSize` config key is legacy** — thumbnail size is now derived from column count, not stored.

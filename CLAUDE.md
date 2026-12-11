@@ -33,6 +33,10 @@ Launchers live in the project root: `[000-Run CBZ Player Main].bat` (dev), `[001
 
 Building the installer **requires Windows Developer Mode = On** (Settings → Privacy & security → For developers). Without it, electron-builder fails extracting symlinks from its signing toolchain.
 
+## Version
+
+Bump `version` in the same commit as every change that alters the app: the middle number for a new feature, the last number for a fix (`npm version <x.y.z> --no-git-tag-version` updates `package.json` and the lock file together). Docs-only and test-only commits don't bump. The installer filename carries the version, and it is how the user tells which build is installed. Adopted at 0.10.0 after 0.9.0 had stood unchanged through ten sessions.
+
 ## Environment traps
 
 - **This repo's path contains `[` and `]`.** PowerShell treats them as wildcards, so plain `cd` fails — use `Set-Location -LiteralPath`. For assistants: prefer the Bash tool (its working directory is already the project root) and `cd` into the repo before running `git`; `git -C "<bracketed path>"` fails with exit 128.

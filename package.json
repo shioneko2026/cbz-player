@@ -1,6 +1,6 @@
 {
   "name": "cbz-player-v5",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "CBZ comic reader with built-in playlist, sort hotkeys, side-by-side compare, and in-place repack",
   "main": "dist/main/index.js",
   "scripts": {

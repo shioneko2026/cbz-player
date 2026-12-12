@@ -115,15 +115,36 @@
   ; this CBZ'" since these files aren't .cbz and the "this CBZ" wording
   ; would be technically wrong. The extractor uses magic bytes so all four
   ; formats decompress the same way internally.
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\repack" "" "Repack with CBZ Player"
+  ;
+  ; Labels are numbered "2 Repack…" so they sort BELOW "1 View…" (Verb 3c) —
+  ; Windows orders by visible label, see the ordering note above. The subkey
+  ; stays "repack" (unprefixed) so no over-install migration is needed.
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\repack" "" "2 Repack with CBZ Player"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\repack" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\repack\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --repack "%1"'
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\repack" "" "Repack with CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\repack" "" "2 Repack with CBZ Player"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\repack" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\repack\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --repack "%1"'
-  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\repack" "" "Repack with CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\repack" "" "2 Repack with CBZ Player"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\repack" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\repack\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --repack "%1"'
+
+  ; ── Verb 3c: "View in CBZ Player" on non-.cbz archive types ─────────────
+  ; Opens just the clicked file in the viewer — the same plain launch that
+  ; double-clicking a .cbz does (no flag; parseExplorerArgv accepts every
+  ; SUPPORTED_ARCHIVE_EXTS entry). Additive via SystemFileAssociations, so the
+  ; format's own default handler is untouched. Deliberately ONLY this one verb
+  ; on these types (user choice, 2026-12-12): most .zip files on the PC are not
+  ; comics, so the full .cbz menu would be clutter.
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\01view" "" "1 View in CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\01view" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.zip\shell\01view\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\01view" "" "1 View in CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\01view" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.rar\shell\01view\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\01view" "" "1 View in CBZ Player"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\01view" "Icon" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr HKCU "Software\Classes\SystemFileAssociations\.7z\shell\01view\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
 
   ; ── Verb 4: "Open in CBZ Player" (folder context menu) ──────────────────
   ; Shows on right-click of any FOLDER (not .cbz files). Scans the folder
@@ -177,6 +198,9 @@
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.zip\shell\repack"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.rar\shell\repack"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.7z\shell\repack"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.zip\shell\01view"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.rar\shell\01view"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.7z\shell\01view"
   ; Belt-and-suspenders: clean up any leftover ProgID-located entries from
   ; pre-session-11 installs that didn't get the customInstall migration.
   DeleteRegKey HKCU "Software\Classes\${PROGID}\shell\compare"

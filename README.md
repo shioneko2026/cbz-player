@@ -46,7 +46,7 @@ Two ways: install the packaged app (recommended), or run from source.
 4. After install, you can:
    - Double-click any `.cbz` in Explorer → opens in CBZ Player.
    - Right-click `.cbz` → **Open in CBZ Player** / **Compare 2 in CBZ Player** / **Add to CBZ Player Playlist** / **Repack this CBZ** / **Open this folder in CBZ Player** (whole folder, starts at the first file) / **Open this file in CBZ Player** (whole folder, starts at the file you clicked).
-   - Right-click `.zip` / `.rar` / `.7z` → **Repack with CBZ Player** (additive — doesn't replace existing handlers).
+   - Right-click `.zip` / `.rar` / `.7z` → **View in CBZ Player** (opens just that file) or **Repack with CBZ Player** (additive — doesn't replace existing handlers).
    - Right-click any folder → **Open in CBZ Player** (loads all archives in that folder as a playlist).
    - To make CBZ Player the system default for `.cbz`: Windows Settings → Default Apps → search `.cbz` → CBZ Player.
 
